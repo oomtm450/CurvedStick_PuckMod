@@ -56,6 +56,11 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Const string, tag used by the game for the blade colliders of a stick.
         /// </summary>
         private const string STICK_BLADE_TAG = "Stick Blade";
+
+        /// <summary>
+        /// Const string, name of the GameObject created by the mod to render the curved blade tape.
+        /// </summary>
+        private const string CURVED_TAPE_NAME = Constants.MOD_NAME + "_bladetape";
         #endregion
 
         #region Fields/Properties
@@ -494,6 +499,34 @@ namespace oomtm450PuckMod_CurvedStick {
                 }
 
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// Class that patches the SetBladeTapeID event from StickMesh.
+        /// Used to give the material set by the game to the curved blade tape of the mod.
+        /// </summary>
+        [HarmonyPatch(typeof(StickMesh), nameof(StickMesh.SetBladeTapeID))]
+        public class StickMesh_SetBladeTapeID_Patch {
+            [HarmonyPostfix]
+            public static void Postfix(StickMesh __instance) {
+                // If this is the server, do not use the patch.
+                if (ServerFunc.IsDedicatedServer())
+                    return;
+
+                try {
+                    foreach (SkinnedMeshRenderer curvedTapeRenderer in __instance.GetComponentsInChildren<SkinnedMeshRenderer>(true)) {
+                        if (curvedTapeRenderer.gameObject.name != CURVED_TAPE_NAME || !curvedTapeRenderer.transform.parent)
+                            continue;
+
+                        MeshRenderer tapeMeshRenderer = curvedTapeRenderer.transform.parent.GetComponent<MeshRenderer>();
+                        if (tapeMeshRenderer)
+                            curvedTapeRenderer.sharedMaterials = tapeMeshRenderer.sharedMaterials;
+                    }
+                }
+                catch (Exception ex) {
+                    Logging.LogError($"Error in {nameof(StickMesh_SetBladeTapeID_Patch)} Postfix().\n{ex}");
+                }
             }
         }
 
@@ -1058,25 +1091,78 @@ namespace oomtm450PuckMod_CurvedStick {
                 // Set stick mesh values.
                 SetTransformRotationForCurve(skinnedMeshRenderer, handedness, curve);
 
-                // TODO : Set blade tape mesh.
+                // Set blade tape mesh.
                 MeshFilter tapeMeshFilter = GetBladeTapeMeshFilter(stickMesh);
                 if (!tapeMeshFilter) {
                     LogErrorOnce("Blade tape mesh not found in the stick, the blade tape can't be adjusted for the curve.");
                     return;
                 }
 
-                if (_originalTapeMesh == null)
-                    _originalTapeMesh = tapeMeshFilter.sharedMesh;
-                if (tapeMeshFilter.sharedMesh != null && tapeMeshFilter.sharedMesh != _originalTapeMesh)
-                    UnityEngine.GameObject.Destroy(tapeMeshFilter.sharedMesh);
-                if (curve.NoCurve) // TODO : Remove temp code to add a real tape.
-                    tapeMeshFilter.sharedMesh = _originalTapeMesh;
-                else
-                    tapeMeshFilter.sharedMesh = null;
-                // TODO : Set tape mesh values.
+                SkinnedMeshRenderer prefabSkinnedMeshRendererTape = null;
+                if (_curvedStickAsset.Meshes.TryGetValue(CurvedStickAsset.TAPE, out GameObject tapePrefab) && tapePrefab)
+                    prefabSkinnedMeshRendererTape = tapePrefab.GetComponentInChildren<SkinnedMeshRenderer>();
+
+                if (prefabSkinnedMeshRendererTape && prefabSkinnedMeshRendererTape.sharedMesh)
+                    SetCurvedTapeClient(tapeMeshFilter, skinnedMeshRenderer, prefabSkinnedMeshRendererTape);
+                else {
+                    // Assets without the tape : the tape can't follow the curve, so it is hidden when the stick is curved.
+                    if (_originalTapeMesh == null)
+                        _originalTapeMesh = tapeMeshFilter.sharedMesh;
+                    if (tapeMeshFilter.sharedMesh != null && tapeMeshFilter.sharedMesh != _originalTapeMesh)
+                        UnityEngine.GameObject.Destroy(tapeMeshFilter.sharedMesh);
+                    if (curve.NoCurve)
+                        tapeMeshFilter.sharedMesh = _originalTapeMesh;
+                    else
+                        tapeMeshFilter.sharedMesh = null;
+                }
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(SetCurvedStickMagicClient)}.\n{ex}");
+            }
+        }
+
+        /// <summary>
+        /// Method that replaces the blade tape of the game by a skinned blade tape that uses the bones of the curved stick,
+        /// so the tape follows the curve of the blade. (client-side)
+        /// The renderer of the game is kept (but not rendered), because the game still uses it to set the material of the tape.
+        /// </summary>
+        /// <param name="tapeMeshFilter">MeshFilter, MeshFilter of the blade tape of the game.</param>
+        /// <param name="stickSkinnedMeshRenderer">SkinnedMeshRenderer, renderer of the curved stick.</param>
+        /// <param name="prefabSkinnedMeshRendererTape">SkinnedMeshRenderer, renderer of the tape from the assets of the mod.</param>
+        private static void SetCurvedTapeClient(MeshFilter tapeMeshFilter, SkinnedMeshRenderer stickSkinnedMeshRenderer,
+            SkinnedMeshRenderer prefabSkinnedMeshRendererTape) {
+            try {
+                MeshRenderer tapeMeshRenderer = tapeMeshFilter.GetComponent<MeshRenderer>();
+                if (!tapeMeshRenderer || !stickSkinnedMeshRenderer)
+                    return;
+
+                Transform curvedTapeTransform = tapeMeshFilter.transform.Find(CURVED_TAPE_NAME);
+                SkinnedMeshRenderer curvedTapeRenderer = curvedTapeTransform ? curvedTapeTransform.GetComponent<SkinnedMeshRenderer>() : null;
+                if (!curvedTapeRenderer) {
+                    GameObject curvedTapeGameObject = new GameObject(CURVED_TAPE_NAME) {
+                        layer = tapeMeshFilter.gameObject.layer,
+                    };
+                    curvedTapeGameObject.transform.SetParent(tapeMeshFilter.transform, false);
+
+                    curvedTapeRenderer = curvedTapeGameObject.AddComponent<SkinnedMeshRenderer>();
+                    curvedTapeRenderer.sharedMesh = prefabSkinnedMeshRendererTape.sharedMesh;
+                    curvedTapeRenderer.localBounds = prefabSkinnedMeshRendererTape.localBounds;
+                    curvedTapeRenderer.shadowCastingMode = tapeMeshRenderer.shadowCastingMode;
+                    curvedTapeRenderer.receiveShadows = tapeMeshRenderer.receiveShadows;
+                    curvedTapeRenderer.lightProbeUsage = tapeMeshRenderer.lightProbeUsage;
+                    curvedTapeRenderer.reflectionProbeUsage = tapeMeshRenderer.reflectionProbeUsage;
+                    curvedTapeRenderer.renderingLayerMask = tapeMeshRenderer.renderingLayerMask;
+                }
+
+                // The tape mesh has the same bones than the stick mesh, so using the bones of the stick curves both at the same time.
+                curvedTapeRenderer.bones = stickSkinnedMeshRenderer.bones;
+                curvedTapeRenderer.rootBone = stickSkinnedMeshRenderer.rootBone;
+                curvedTapeRenderer.sharedMaterials = tapeMeshRenderer.sharedMaterials;
+
+                tapeMeshRenderer.forceRenderingOff = true;
+            }
+            catch (Exception ex) {
+                Logging.LogError($"Error in {nameof(SetCurvedTapeClient)}.\n{ex}");
             }
         }
 
