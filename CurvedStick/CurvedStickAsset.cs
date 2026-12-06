@@ -79,8 +79,9 @@ namespace oomtm450PuckMod_CurvedStick {
                     mesh = _assetBundle.LoadAsset<GameObject>("assets/assetbundle/blade.prefab");
                     Meshes.Add(BLADE, mesh);
 
-                    //mesh = _assetBundle.LoadAsset<GameObject>("assets/assetbundle/tape.prefab"); // TODO
-                    Meshes.Add(TAPE, null);
+                    // Null if the asset bundle doesn't contain the tape.
+                    mesh = _assetBundle.LoadAsset<GameObject>("assets/assetbundle/tape.prefab");
+                    Meshes.Add(TAPE, mesh);
 
                     _assetBundle.Unload(false);
 

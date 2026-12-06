@@ -21,7 +21,7 @@ namespace oomtm450PuckMod_CurvedStick {
         /// <summary>
         /// Const string, version of the mod.
         /// </summary>
-        private const string MOD_VERSION = "0.3.6a";
+        private const string MOD_VERSION = "0.4.0";
 
         /// <summary>
         /// List of string, last released versions of the mod.
@@ -38,6 +38,7 @@ namespace oomtm450PuckMod_CurvedStick {
             "0.3.4a",
             "0.3.5",
             "0.3.6",
+            "0.3.6a",
         });
 
         private const string ASK_SERVER_FOR_DATA = Constants.MOD_NAME + "ASKDATA";
@@ -45,6 +46,21 @@ namespace oomtm450PuckMod_CurvedStick {
         private static string HELP_MESSAGE { get; } = $"Curve stick commands:\n<b>/curve</b> - Adjust all curve values heel, middle, toe and tip ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX} {Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX} {Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX} {Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n<b>/resetcurve</b> - Reset all curve values\n<b>/heelcurve</b> - Adjust the curve on the heel ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX})\n<b>/middlecurve</b> - Adjust the curve on the middle ({Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX})\n<b>/toecurve</b> - Adjust the curve on the toe ({Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX})\n<b>/tipcurve</b> - Adjust the curve on the tip ({Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n";
 
         private const ulong REPLAY_PLAYER_OFFSET = 1337UL;
+
+        /// <summary>
+        /// Const string, prefix of the name of the meshes created by the mod.
+        /// </summary>
+        private const string CURVED_STICK_MESH_NAME_PREFIX = "curvedStickMesh_";
+
+        /// <summary>
+        /// Const string, tag used by the game for the blade colliders of a stick.
+        /// </summary>
+        private const string STICK_BLADE_TAG = "Stick Blade";
+
+        /// <summary>
+        /// Const string, name of the GameObject created by the mod to render the curved blade tape.
+        /// </summary>
+        private const string CURVED_TAPE_NAME = Constants.MOD_NAME + "_bladetape";
         #endregion
 
         #region Fields/Properties
@@ -64,6 +80,16 @@ namespace oomtm450PuckMod_CurvedStick {
         private static Configs.ClientConfig ClientConfig { get; set; } = new Configs.ClientConfig();
 
         private static CurvedStickAsset _curvedStickAsset = null;
+
+        /// <summary>
+        /// ChatManager, cached instance of the ChatManager of the game.
+        /// </summary>
+        private static ChatManager _chatManager = null;
+
+        /// <summary>
+        /// HashSet of string, errors that were already logged by LogErrorOnce.
+        /// </summary>
+        private static readonly HashSet<string> _loggedErrors = new HashSet<string>();
 
         private static readonly LockDictionary<ulong, Configs.ClientConfig> _playersCurve = new LockDictionary<ulong, Configs.ClientConfig>();
 
@@ -119,16 +145,16 @@ namespace oomtm450PuckMod_CurvedStick {
                     if (_updateAllSticksForReplay) {
                         _updateAllSticksForReplay = false;
 
-                        foreach (Player player in PlayerManager.Instance.GetPlayers(true).Where(x => x.IsReplay.Value).ToList()) {
+                        foreach (Player player in PlayerRegistry.GetReplayPlayers().ToList()) {
                             Configs.ClientConfig playerCurve;
                             PlayerHandedness handedness;
                             try {
                                 playerCurve = _playersCurve[player.OwnerClientId - REPLAY_PLAYER_OFFSET];
-                                Player realPlayer = PlayerManager.Instance.GetPlayerByClientId(player.OwnerClientId - REPLAY_PLAYER_OFFSET);
+                                Player realPlayer = PlayerRegistry.GetPlayerByClientId(player.OwnerClientId - REPLAY_PLAYER_OFFSET);
                                 if (!realPlayer)
                                     continue;
 
-                                handedness = realPlayer.Handedness.Value;
+                                handedness = realPlayer.Handedness;
                             }
                             catch (KeyNotFoundException) {
                                 continue;
@@ -150,7 +176,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
                             StringBuilder dataToSend = new StringBuilder();
                             foreach (ulong clientId in sticksToUpdate) {
-                                Player player = PlayerManager.Instance.GetPlayerByClientId(clientId);
+                                Player player = PlayerRegistry.GetPlayerByClientId(clientId);
                                 if (player == null || !player)
                                     continue;
 
@@ -240,7 +266,7 @@ namespace oomtm450PuckMod_CurvedStick {
         /// <summary>
         /// Class that patches the Client_SendChatMessage event from ChatManager.
         /// </summary>
-        [HarmonyPatch(typeof(ChatManager), nameof(ChatManager.Client_SendChatMessage))]
+        [HarmonyPatch(typeof(ChatManager), "Client_SendChatMessage")]
         public class ChatManager_Client_SendChatMessage_Patch {
             [HarmonyPrefix]
             public static bool Prefix(string content, bool isQuickChat, bool isTeamChat) {
@@ -477,17 +503,45 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         /// <summary>
-        /// Method called when a client has connected (joined a server) on the server-side.
-        /// Used to set server-sided stuff after the game has loaded.
+        /// Class that patches the SetBladeTapeID event from StickMesh.
+        /// Used to give the material set by the game to the curved blade tape of the mod.
         /// </summary>
-        /// <param name="message">Dictionary of string and object, content of the event.</param>
-        public static void Event_Everyone_OnGameStateChanged(Dictionary<string, object> message) {
+        [HarmonyPatch(typeof(StickMesh), nameof(StickMesh.SetBladeTapeID))]
+        public class StickMesh_SetBladeTapeID_Patch {
+            [HarmonyPostfix]
+            public static void Postfix(StickMesh __instance) {
+                // If this is the server, do not use the patch.
+                if (ServerFunc.IsDedicatedServer())
+                    return;
+
+                try {
+                    foreach (SkinnedMeshRenderer curvedTapeRenderer in __instance.GetComponentsInChildren<SkinnedMeshRenderer>(true)) {
+                        if (curvedTapeRenderer.gameObject.name != CURVED_TAPE_NAME || !curvedTapeRenderer.transform.parent)
+                            continue;
+
+                        MeshRenderer tapeMeshRenderer = curvedTapeRenderer.transform.parent.GetComponent<MeshRenderer>();
+                        if (tapeMeshRenderer)
+                            curvedTapeRenderer.sharedMaterials = tapeMeshRenderer.sharedMaterials;
+                    }
+                }
+                catch (Exception ex) {
+                    Logging.LogError($"Error in {nameof(StickMesh_SetBladeTapeID_Patch)} Postfix().\n{ex}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Method called when the game state has changed.
+        /// Used on the server-side to update the sticks of the replay players when a replay starts.
+        /// </summary>
+        /// <param name="message">GameStateChanged, content of the event.</param>
+        public static void Event_OnGameStateChanged(GameStateChanged message) {
             if (!ServerFunc.IsDedicatedServer())
                 return;
 
             try {
-                GameState oldGameState = (GameState)message["oldGameState"];
-                GameState newGameState = (GameState)message["newGameState"];
+                GameState oldGameState = message.OldGameState;
+                GameState newGameState = message.NewGameState;
 
                 if (oldGameState.Phase == newGameState.Phase)
                     return;
@@ -499,7 +553,7 @@ namespace oomtm450PuckMod_CurvedStick {
                 new Timer(UpdateAllSticksForReplayTimerCallback, null, 500, Timeout.Infinite);
             }
             catch (Exception ex) {
-                Logging.LogError($"Error in {nameof(Event_Everyone_OnGameStateChanged)}.\n{ex}");
+                Logging.LogError($"Error in {nameof(Event_OnGameStateChanged)}.\n{ex}");
             }
         }
 
@@ -507,8 +561,8 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Method called when a client has connected (joined a server) on the server-side.
         /// Used to set server-sided stuff after the game has loaded.
         /// </summary>
-        /// <param name="message">Dictionary of string and object, content of the event.</param>
-        public static void Event_Everyone_OnClientConnected(Dictionary<string, object> message) {
+        /// <param name="message">ClientConnectedToServer, content of the event.</param>
+        public static void Event_OnClientConnectedToServer(ClientConnectedToServer message) {
             if (!ServerFunc.IsDedicatedServer())
                 return;
 
@@ -520,28 +574,28 @@ namespace oomtm450PuckMod_CurvedStick {
                 }
             }
             catch (Exception ex) {
-                Logging.LogError($"Error in {nameof(Event_Everyone_OnClientConnected)}.\n{ex}");
+                Logging.LogError($"Error in {nameof(Event_OnClientConnectedToServer)}.\n{ex}");
             }
         }
 
         /// <summary>
-        /// Method called when a client has connected (joined a server) on the server-side.
-        /// Used to set server-sided stuff after the game has loaded.
+        /// Method called when a client has disconnected (left a server) on the server-side.
+        /// Used to remove the data kept for that client.
         /// </summary>
-        /// <param name="message">Dictionary of string and object, content of the event.</param>
-        public static void Event_Everyone_OnClientDisconnected(Dictionary<string, object> message) {
+        /// <param name="message">ClientDisconnectedFromServer, content of the event.</param>
+        public static void Event_OnClientDisconnectedFromServer(ClientDisconnectedFromServer message) {
             if (!ServerFunc.IsDedicatedServer())
                 return;
 
             try {
-                ulong clientId = (ulong)message["clientId"];
+                ulong clientId = message.ClientId;
 
                 _sentOutOfDateMessage.Remove(clientId);
                 _playersCurve.Remove(clientId);
                 _sticksToUpdate.Remove(clientId);
             }
             catch (Exception ex) {
-                Logging.LogError($"Error in {nameof(Event_Everyone_OnClientDisconnected)}.\n{ex}");
+                Logging.LogError($"Error in {nameof(Event_OnClientDisconnectedFromServer)}.\n{ex}");
             }
         }
 
@@ -584,15 +638,15 @@ namespace oomtm450PuckMod_CurvedStick {
                         if (dataStr != "1")
                             return;
 
-                        foreach (Player _player in PlayerManager.Instance.GetPlayers(true).Where(x => x.IsReplay.Value)) {
-                            Player realPlayer = PlayerManager.Instance.GetPlayerByClientId(_player.OwnerClientId - REPLAY_PLAYER_OFFSET);
+                        foreach (Player _player in PlayerRegistry.GetReplayPlayers().ToList()) {
+                            Player realPlayer = PlayerRegistry.GetPlayerByClientId(_player.OwnerClientId - REPLAY_PLAYER_OFFSET);
                             if (!realPlayer)
                                 continue;
 
                             if (realPlayer.IsLocalPlayer)
-                                SetCurvedStick(_player, ClientConfig, realPlayer.Handedness.Value);
-                            else
-                                SetCurvedStick(_player, _playersCurve[_player.OwnerClientId - REPLAY_PLAYER_OFFSET], realPlayer.Handedness.Value);
+                                SetCurvedStick(_player, ClientConfig, realPlayer.Handedness);
+                            else if (_playersCurve.TryGetValue(_player.OwnerClientId - REPLAY_PLAYER_OFFSET, out Configs.ClientConfig replayPlayerCurve))
+                                SetCurvedStick(_player, replayPlayerCurve, realPlayer.Handedness);
                         }
                         break;
 
@@ -610,11 +664,16 @@ namespace oomtm450PuckMod_CurvedStick {
 
                         DateTime utcNow = DateTime.UtcNow;
                         if (lastCheckTime + TimeSpan.FromSeconds(900) < utcNow) {
-                            if (string.IsNullOrEmpty(PlayerManager.Instance.GetPlayerByClientId(clientId).Username.Value.ToString()))
+                            Player outOfDatePlayer = PlayerRegistry.GetPlayerByClientId(clientId);
+                            if (!outOfDatePlayer || string.IsNullOrEmpty(outOfDatePlayer.Username))
+                                break;
+
+                            ChatManager chatManager = GetChatManager();
+                            if (!chatManager)
                                 break;
 
                             Logging.Log($"Warning client {clientId} mod out of date.", ServerConfig);
-                            ChatManager.Instance.BroadcastMessage($"{PlayerManager.Instance.GetPlayerByClientId(clientId).Username.Value} : {Constants.WORKSHOP_MOD_NAME} Mod is out of date. Please unsubscribe from {Constants.WORKSHOP_MOD_NAME} in the workshop and restart your game to update.");
+                            chatManager.Server_BroadcastChatMessage($"{outOfDatePlayer.Username} : {Constants.WORKSHOP_MOD_NAME} Mod is out of date. Please unsubscribe from {Constants.WORKSHOP_MOD_NAME} in the workshop and restart your game to update.");
                             _sentOutOfDateMessage[clientId] = utcNow;
                         }
                         break;
@@ -671,7 +730,7 @@ namespace oomtm450PuckMod_CurvedStick {
                 curveSetCurvedStick.ToeCurve = int.Parse(splittedDataStrSetCurvedStick[3]);
                 curveSetCurvedStick.TipCurve = int.Parse(splittedDataStrSetCurvedStick[4]);
 
-                Player player = PlayerManager.Instance.GetPlayerByClientId(clientId);
+                Player player = PlayerRegistry.GetPlayerByClientId(clientId);
                 if (player == null || !player)
                     return;
 
@@ -704,7 +763,7 @@ namespace oomtm450PuckMod_CurvedStick {
             if (!player || player.Role != PlayerRole.Attacker)
                 return;
 
-            SetCurvedStick(player, curve, player.Handedness.Value);
+            SetCurvedStick(player, curve, player.Handedness);
         }
 
         private static void SetCurvedStick(Player player, Configs.ClientConfig curve, PlayerHandedness handedness) {
@@ -727,19 +786,9 @@ namespace oomtm450PuckMod_CurvedStick {
                 }
 
                 // Find parent stickMesh object.
-                Transform stickMeshTransform = player.gameObject.transform.Find("Stick (Attacker)(Clone)");
-                if (!stickMeshTransform)
+                GameObject stickMesh = GetStickMeshGameObject(player);
+                if (!stickMesh)
                     return;
-
-                stickMeshTransform = stickMeshTransform.gameObject.transform.Find("Rotation Container");
-                if (!stickMeshTransform)
-                    return;
-
-                stickMeshTransform = stickMeshTransform.gameObject.transform.Find("Stick Mesh (Attacker)");
-                if (!stickMeshTransform)
-                    return;
-
-                GameObject stickMesh = stickMeshTransform.gameObject;
 
                 string handednessStr;
                 if (handedness == PlayerHandedness.Right)
@@ -755,21 +804,188 @@ namespace oomtm450PuckMod_CurvedStick {
                     Transform curvedBladeTransform = _curvedStickAsset.Meshes[CurvedStickAsset.BLADE].transform;
                     SkinnedMeshRenderer prefabSkinnedMeshRendererBlade = curvedBladeTransform.GetComponentInChildren<SkinnedMeshRenderer>();
 
-                    // Set blade collider for puck.
-                    GameObject bladePuckGameObject = stickMesh.transform.Find("Puck Colliders").gameObject.transform.Find("Blade").gameObject;
-                    SetCurvedStickMagicServer(bladePuckGameObject, prefabSkinnedMeshRendererBlade, curve, handednessStr);
-                    ChangeLayerOfAllChild(bladePuckGameObject.transform, bladePuckGameObject.layer);
+                    // Set blade colliders for puck and stick.
+                    List<GameObject> bladeGameObjects = GetBladeColliderGameObjects(stickMesh);
+                    if (bladeGameObjects.Count == 0) {
+                        LogErrorOnce("No blade collider found in the stick, the curve can't be applied to the collisions.");
+                        return;
+                    }
 
-                    // Set blade collider for stick.
-                    GameObject bladeStickGameObject = stickMesh.transform.Find("Stick Colliders").gameObject.transform.Find("Blade").gameObject;
-                    SetCurvedStickMagicServer(bladeStickGameObject, prefabSkinnedMeshRendererBlade, curve, handednessStr);
-                    ChangeLayerOfAllChild(bladeStickGameObject.transform, bladeStickGameObject.layer);
+                    foreach (GameObject bladeGameObject in bladeGameObjects) {
+                        SetCurvedStickMagicServer(bladeGameObject, prefabSkinnedMeshRendererBlade, curve, handednessStr);
+                        ChangeLayerOfAllChild(bladeGameObject.transform, bladeGameObject.layer);
+                    }
                 }
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(SetCurvedStick)}.\n{ex}");
             }
         }
+
+        #region Stick hierarchy
+        /// <summary>
+        /// Function that finds the stick mesh GameObject (parent of the meshes and colliders) of the stick of a player.
+        /// </summary>
+        /// <param name="player">Player, player to find the stick mesh for.</param>
+        /// <returns>GameObject, stick mesh GameObject or null if the player has no stick.</returns>
+        private static GameObject GetStickMeshGameObject(Player player) {
+            Transform stickMeshTransform = FindChildByPath(player.gameObject.transform, "Stick (Attacker)(Clone)", "Rotation Container", "Stick Mesh (Attacker)");
+            if (stickMeshTransform)
+                return stickMeshTransform.gameObject;
+
+            // Fallback on the references kept by the game if the objects are not named as expected.
+            if (player.Stick && player.Stick.StickMesh)
+                return player.Stick.StickMesh.gameObject;
+
+            return null;
+        }
+
+        /// <summary>
+        /// Function that finds the GameObject containing the renderer of the stick. (client-side)
+        /// </summary>
+        /// <param name="stickMesh">GameObject, stick mesh GameObject of the stick.</param>
+        /// <returns>GameObject, GameObject containing the renderer of the stick or null if not found.</returns>
+        private static GameObject GetStickGameObject(GameObject stickMesh) {
+            Transform stickTransform = FindChildByPath(stickMesh.transform, "stick_attacker", "Stick (Attacker)");
+            if (stickTransform)
+                return stickTransform.gameObject;
+
+            // Fallback if the objects are not named as expected : stick that already has been replaced by the mod.
+            SkinnedMeshRenderer curvedStickRenderer = stickMesh.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                .FirstOrDefault(x => x.sharedMesh != null && x.sharedMesh.name.StartsWith(CURVED_STICK_MESH_NAME_PREFIX));
+            if (curvedStickRenderer)
+                return curvedStickRenderer.gameObject;
+
+            // Fallback if the objects are not named as expected : original stick renderer kept by the game.
+            MeshRenderer stickMeshRenderer = GetStickMeshField<MeshRenderer>(stickMesh, "stickMeshRenderer");
+            if (stickMeshRenderer)
+                return stickMeshRenderer.gameObject;
+
+            return null;
+        }
+
+        /// <summary>
+        /// Function that finds the MeshFilter of the blade tape of the stick. (client-side)
+        /// </summary>
+        /// <param name="stickMesh">GameObject, stick mesh GameObject of the stick.</param>
+        /// <returns>MeshFilter, MeshFilter of the blade tape or null if not found.</returns>
+        private static MeshFilter GetBladeTapeMeshFilter(GameObject stickMesh) {
+            Transform bladeTapeTransform = FindChildByPath(stickMesh.transform, "stick_attacker", "Blade Tape (Attacker)");
+            if (bladeTapeTransform) {
+                MeshFilter bladeTapeMeshFilter = bladeTapeTransform.GetComponent<MeshFilter>();
+                if (bladeTapeMeshFilter)
+                    return bladeTapeMeshFilter;
+            }
+
+            // Fallback on the reference kept by the game if the objects are not named as expected.
+            MeshRenderer bladeTapeMeshRenderer = GetStickMeshField<MeshRenderer>(stickMesh, "bladeTapeMeshRenderer");
+            if (bladeTapeMeshRenderer)
+                return bladeTapeMeshRenderer.GetComponent<MeshFilter>();
+
+            return null;
+        }
+
+        /// <summary>
+        /// Function that finds the GameObjects containing the colliders of the blade of the stick. (server-side)
+        /// </summary>
+        /// <param name="stickMesh">GameObject, stick mesh GameObject of the stick.</param>
+        /// <returns>List of GameObject, GameObjects containing the blade colliders.</returns>
+        private static List<GameObject> GetBladeColliderGameObjects(GameObject stickMesh) {
+            List<GameObject> bladeGameObjects = new List<GameObject>();
+
+            foreach (string collidersName in new string[] { "Puck Colliders", "Stick Colliders" }) {
+                Transform bladeTransform = FindChildByPath(stickMesh.transform, collidersName, "Blade");
+                if (bladeTransform && bladeTransform.GetComponent<MeshCollider>())
+                    bladeGameObjects.Add(bladeTransform.gameObject);
+            }
+
+            if (bladeGameObjects.Count != 0)
+                return bladeGameObjects;
+
+            // Fallback on the reference kept by the game and on the blade tag if the objects are not named as expected.
+            StickMesh stickMeshComponent = GetStickMeshComponent(stickMesh);
+            if (stickMeshComponent && stickMeshComponent.BladeCollider is MeshCollider)
+                bladeGameObjects.Add(stickMeshComponent.BladeCollider.gameObject);
+
+            foreach (MeshCollider meshCollider in stickMesh.GetComponentsInChildren<MeshCollider>(true)) {
+                try {
+                    if (meshCollider.CompareTag(STICK_BLADE_TAG) && !bladeGameObjects.Contains(meshCollider.gameObject))
+                        bladeGameObjects.Add(meshCollider.gameObject);
+                }
+                catch (UnityException) { } // Tag not defined in the game.
+            }
+
+            return bladeGameObjects;
+        }
+
+        /// <summary>
+        /// Function that finds the StickMesh component linked to a stick mesh GameObject.
+        /// </summary>
+        /// <param name="stickMesh">GameObject, stick mesh GameObject of the stick.</param>
+        /// <returns>StickMesh, StickMesh component or null if not found.</returns>
+        private static StickMesh GetStickMeshComponent(GameObject stickMesh) {
+            StickMesh stickMeshComponent = stickMesh.GetComponent<StickMesh>();
+            if (!stickMeshComponent)
+                stickMeshComponent = stickMesh.GetComponentInParent<StickMesh>();
+            if (!stickMeshComponent)
+                stickMeshComponent = stickMesh.GetComponentInChildren<StickMesh>(true);
+
+            return stickMeshComponent;
+        }
+
+        /// <summary>
+        /// Function that reads a private reference of the StickMesh component linked to a stick mesh GameObject.
+        /// </summary>
+        /// <typeparam name="T">Type of the reference.</typeparam>
+        /// <param name="stickMesh">GameObject, stick mesh GameObject of the stick.</param>
+        /// <param name="fieldName">String, name of the private field of StickMesh.</param>
+        /// <returns>T, value of the field or null if not found.</returns>
+        private static T GetStickMeshField<T>(GameObject stickMesh, string fieldName) where T : UnityEngine.Object {
+            try {
+                StickMesh stickMeshComponent = GetStickMeshComponent(stickMesh);
+                if (!stickMeshComponent)
+                    return null;
+
+                return GetPrivateField<T>(typeof(StickMesh), stickMeshComponent, fieldName);
+            }
+            catch (Exception ex) {
+                LogErrorOnce($"Can't read {nameof(StickMesh)}.{fieldName}.\n{ex}");
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Function that finds a child of a transform by following a path of names.
+        /// </summary>
+        /// <param name="root">Transform, transform where to start the search.</param>
+        /// <param name="names">Array of string, names of the children to follow.</param>
+        /// <returns>Transform, child found or null if one of the names was not found.</returns>
+        private static Transform FindChildByPath(Transform root, params string[] names) {
+            Transform current = root;
+            foreach (string name in names) {
+                if (!current)
+                    return null;
+
+                current = current.Find(name);
+            }
+
+            return current;
+        }
+
+        /// <summary>
+        /// Method that logs an error only the first time it happens, to not flood the logs with an error that happens for every stick.
+        /// </summary>
+        /// <param name="msg">String, message to log.</param>
+        private static void LogErrorOnce(string msg) {
+            lock (_loggedErrors) {
+                if (!_loggedErrors.Add(msg))
+                    return;
+            }
+
+            Logging.LogError(msg);
+        }
+        #endregion
 
         private static void ChangeLayerOfAllChild(Transform transform, int layer) {
             try {
@@ -786,8 +1002,11 @@ namespace oomtm450PuckMod_CurvedStick {
         private static void SetCurvedStickMagicClient(GameObject stickMesh, SkinnedMeshRenderer prefabSkinnedMeshRenderer, Configs.ClientConfig curve,
             string handedness) {
             try {
-                GameObject stickAttackerGameObject = stickMesh.transform.Find("stick_attacker").gameObject;
-                GameObject stickGameObject = stickAttackerGameObject.transform.Find("Stick (Attacker)").gameObject;
+                GameObject stickGameObject = GetStickGameObject(stickMesh);
+                if (!stickGameObject) {
+                    LogErrorOnce("Stick mesh renderer not found in the stick, the curve can't be shown.");
+                    return;
+                }
 
                 MeshRenderer originalMeshRenderer = null;
                 SkinnedMeshRenderer skinnedMeshRenderer = null;
@@ -872,20 +1091,78 @@ namespace oomtm450PuckMod_CurvedStick {
                 // Set stick mesh values.
                 SetTransformRotationForCurve(skinnedMeshRenderer, handedness, curve);
 
-                // TODO : Set blade tape mesh.
-                MeshFilter tapeMeshFilter = stickAttackerGameObject.transform.Find("Blade Tape (Attacker)").gameObject.GetComponent<MeshFilter>();
-                if (_originalTapeMesh == null)
-                    _originalTapeMesh = tapeMeshFilter.sharedMesh;
-                if (tapeMeshFilter.sharedMesh != null && tapeMeshFilter.sharedMesh != _originalTapeMesh)
-                    UnityEngine.GameObject.Destroy(tapeMeshFilter.sharedMesh);
-                if (curve.NoCurve) // TODO : Remove temp code to add a real tape.
-                    tapeMeshFilter.sharedMesh = _originalTapeMesh;
-                else
-                    tapeMeshFilter.sharedMesh = null;
-                // TODO : Set tape mesh values.
+                // Set blade tape mesh.
+                MeshFilter tapeMeshFilter = GetBladeTapeMeshFilter(stickMesh);
+                if (!tapeMeshFilter) {
+                    LogErrorOnce("Blade tape mesh not found in the stick, the blade tape can't be adjusted for the curve.");
+                    return;
+                }
+
+                SkinnedMeshRenderer prefabSkinnedMeshRendererTape = null;
+                if (_curvedStickAsset.Meshes.TryGetValue(CurvedStickAsset.TAPE, out GameObject tapePrefab) && tapePrefab)
+                    prefabSkinnedMeshRendererTape = tapePrefab.GetComponentInChildren<SkinnedMeshRenderer>();
+
+                if (prefabSkinnedMeshRendererTape && prefabSkinnedMeshRendererTape.sharedMesh)
+                    SetCurvedTapeClient(tapeMeshFilter, skinnedMeshRenderer, prefabSkinnedMeshRendererTape);
+                else {
+                    // Assets without the tape : the tape can't follow the curve, so it is hidden when the stick is curved.
+                    if (_originalTapeMesh == null)
+                        _originalTapeMesh = tapeMeshFilter.sharedMesh;
+                    if (tapeMeshFilter.sharedMesh != null && tapeMeshFilter.sharedMesh != _originalTapeMesh)
+                        UnityEngine.GameObject.Destroy(tapeMeshFilter.sharedMesh);
+                    if (curve.NoCurve)
+                        tapeMeshFilter.sharedMesh = _originalTapeMesh;
+                    else
+                        tapeMeshFilter.sharedMesh = null;
+                }
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(SetCurvedStickMagicClient)}.\n{ex}");
+            }
+        }
+
+        /// <summary>
+        /// Method that replaces the blade tape of the game by a skinned blade tape that uses the bones of the curved stick,
+        /// so the tape follows the curve of the blade. (client-side)
+        /// The renderer of the game is kept (but not rendered), because the game still uses it to set the material of the tape.
+        /// </summary>
+        /// <param name="tapeMeshFilter">MeshFilter, MeshFilter of the blade tape of the game.</param>
+        /// <param name="stickSkinnedMeshRenderer">SkinnedMeshRenderer, renderer of the curved stick.</param>
+        /// <param name="prefabSkinnedMeshRendererTape">SkinnedMeshRenderer, renderer of the tape from the assets of the mod.</param>
+        private static void SetCurvedTapeClient(MeshFilter tapeMeshFilter, SkinnedMeshRenderer stickSkinnedMeshRenderer,
+            SkinnedMeshRenderer prefabSkinnedMeshRendererTape) {
+            try {
+                MeshRenderer tapeMeshRenderer = tapeMeshFilter.GetComponent<MeshRenderer>();
+                if (!tapeMeshRenderer || !stickSkinnedMeshRenderer)
+                    return;
+
+                Transform curvedTapeTransform = tapeMeshFilter.transform.Find(CURVED_TAPE_NAME);
+                SkinnedMeshRenderer curvedTapeRenderer = curvedTapeTransform ? curvedTapeTransform.GetComponent<SkinnedMeshRenderer>() : null;
+                if (!curvedTapeRenderer) {
+                    GameObject curvedTapeGameObject = new GameObject(CURVED_TAPE_NAME) {
+                        layer = tapeMeshFilter.gameObject.layer,
+                    };
+                    curvedTapeGameObject.transform.SetParent(tapeMeshFilter.transform, false);
+
+                    curvedTapeRenderer = curvedTapeGameObject.AddComponent<SkinnedMeshRenderer>();
+                    curvedTapeRenderer.sharedMesh = prefabSkinnedMeshRendererTape.sharedMesh;
+                    curvedTapeRenderer.localBounds = prefabSkinnedMeshRendererTape.localBounds;
+                    curvedTapeRenderer.shadowCastingMode = tapeMeshRenderer.shadowCastingMode;
+                    curvedTapeRenderer.receiveShadows = tapeMeshRenderer.receiveShadows;
+                    curvedTapeRenderer.lightProbeUsage = tapeMeshRenderer.lightProbeUsage;
+                    curvedTapeRenderer.reflectionProbeUsage = tapeMeshRenderer.reflectionProbeUsage;
+                    curvedTapeRenderer.renderingLayerMask = tapeMeshRenderer.renderingLayerMask;
+                }
+
+                // The tape mesh has the same bones than the stick mesh, so using the bones of the stick curves both at the same time.
+                curvedTapeRenderer.bones = stickSkinnedMeshRenderer.bones;
+                curvedTapeRenderer.rootBone = stickSkinnedMeshRenderer.rootBone;
+                curvedTapeRenderer.sharedMaterials = tapeMeshRenderer.sharedMaterials;
+
+                tapeMeshRenderer.forceRenderingOff = true;
+            }
+            catch (Exception ex) {
+                Logging.LogError($"Error in {nameof(SetCurvedTapeClient)}.\n{ex}");
             }
         }
 
@@ -1026,7 +1303,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
         private static Mesh DuplicateMesh(Mesh sourceMesh) {
             Mesh targetMesh = new Mesh {
-                name = "curvedStickMesh_" + new System.Random().Next(1000000),
+                name = CURVED_STICK_MESH_NAME_PREFIX + new System.Random().Next(1000000),
                 vertices = sourceMesh.vertices,
                 normals = sourceMesh.normals,
                 tangents = sourceMesh.tangents,
@@ -1058,10 +1335,15 @@ namespace oomtm450PuckMod_CurvedStick {
             return $"{config.HeelCurve};{config.MiddleCurve};{config.ToeCurve};{config.TipCurve}";
         }
 
-        private static void Event_Everyone_OnPlayerHandednessChanged(Dictionary<string, object> message) {
+        /// <summary>
+        /// Method called when the handedness of a player has changed.
+        /// Used to mirror the curve of the stick of that player.
+        /// </summary>
+        /// <param name="message">PlayerHandednessChanged, content of the event.</param>
+        private static void Event_OnPlayerHandednessChanged(PlayerHandednessChanged message) {
             try {
-                Player player = (Player)message["player"];
-                if (player.OwnerClientId > REPLAY_PLAYER_OFFSET)
+                Player player = message.Player;
+                if (!player || player.IsReplay || player.OwnerClientId > REPLAY_PLAYER_OFFSET)
                     return;
 
                 if (player.IsLocalPlayer)
@@ -1071,7 +1353,7 @@ namespace oomtm450PuckMod_CurvedStick {
             }
             catch (KeyNotFoundException) { }
             catch (Exception ex) {
-                Logging.LogError($"Error in {nameof(Event_Everyone_OnPlayerHandednessChanged)}.\n{ex}");
+                Logging.LogError($"Error in {nameof(Event_OnPlayerHandednessChanged)}.\n{ex}");
             }
         }
 
@@ -1079,8 +1361,8 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Method called when the client has stopped on the client-side.
         /// Used to reset the config so that it doesn't carry over between servers.
         /// </summary>
-        /// <param name="message">Dictionary of string and object, content of the event.</param>
-        public static void Event_OnClientStopped(Dictionary<string, object> message) {
+        /// <param name="message">ClientStopped, content of the event.</param>
+        public static void Event_OnClientStopped(ClientStopped message) {
             try {
                 if (NetworkManager.Singleton == null || ServerFunc.IsDedicatedServer())
                     return;
@@ -1096,17 +1378,25 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         public static void AddClientChatMessage(string message) {
-            ChatMessage chatMsg = new ChatMessage {
-                SteamID = null,
-                Username = null,
-                Team = null,
-                Content = message,
-                Timestamp = Utils.GetTimestamp(),
-                IsQuickChat = false,
-                IsTeamChat = false,
-                IsSystem = true,
-            };
-            ChatManager.Instance.AddChatMessage(chatMsg);
+            ChatManager chatManager = GetChatManager();
+            if (!chatManager) {
+                Logging.LogError($"{nameof(ChatManager)} not found, can't add the chat message : {message}");
+                return;
+            }
+
+            chatManager.AddChatMessage(ChatMessage.CreateSystem(message));
+        }
+
+        /// <summary>
+        /// Function that returns the ChatManager of the game.
+        /// The singletons of the game don't expose their instance anymore, so it has to be searched for.
+        /// </summary>
+        /// <returns>ChatManager, instance used by the game or null if there is none.</returns>
+        private static ChatManager GetChatManager() {
+            if (!_chatManager)
+                _chatManager = UnityEngine.Object.FindAnyObjectByType<ChatManager>();
+
+            return _chatManager;
         }
 
         /// <summary>
@@ -1142,15 +1432,15 @@ namespace oomtm450PuckMod_CurvedStick {
                 Logging.Log("Subscribing to events.", ServerConfig, true);
 
                 if (ServerFunc.IsDedicatedServer()) {
-                    EventManager.AddEventListener(nameof(Event_Everyone_OnClientConnected), Event_Everyone_OnClientConnected);
-                    EventManager.AddEventListener(nameof(Event_Everyone_OnClientDisconnected), Event_Everyone_OnClientDisconnected);
-                    EventManager.AddEventListener(nameof(Event_Everyone_OnGameStateChanged), Event_Everyone_OnGameStateChanged);
+                    EventManager.Subscribe<ClientConnectedToServer>(Event_OnClientConnectedToServer);
+                    EventManager.Subscribe<ClientDisconnectedFromServer>(Event_OnClientDisconnectedFromServer);
+                    EventManager.Subscribe<GameStateChanged>(Event_OnGameStateChanged);
                 }
                 else {
-                    EventManager.AddEventListener(nameof(Event_OnClientStopped), Event_OnClientStopped);
+                    EventManager.Subscribe<ClientStopped>(Event_OnClientStopped);
                 }
 
-                EventManager.AddEventListener(nameof(Event_Everyone_OnPlayerHandednessChanged), Event_Everyone_OnPlayerHandednessChanged);
+                EventManager.Subscribe<PlayerHandednessChanged>(Event_OnPlayerHandednessChanged);
 
                 return true;
             }
@@ -1169,20 +1459,23 @@ namespace oomtm450PuckMod_CurvedStick {
                 Logging.Log("Unsubscribing from events.", ServerConfig, true);
 
                 if (ServerFunc.IsDedicatedServer()) {
-                    EventManager.RemoveEventListener(nameof(Event_Everyone_OnClientConnected), Event_Everyone_OnClientConnected);
-                    EventManager.RemoveEventListener(nameof(Event_Everyone_OnClientDisconnected), Event_Everyone_OnClientDisconnected);
-                    EventManager.RemoveEventListener(nameof(Event_Everyone_OnGameStateChanged), Event_Everyone_OnGameStateChanged);
+                    EventManager.Unsubscribe<ClientConnectedToServer>(Event_OnClientConnectedToServer);
+                    EventManager.Unsubscribe<ClientDisconnectedFromServer>(Event_OnClientDisconnectedFromServer);
+                    EventManager.Unsubscribe<GameStateChanged>(Event_OnGameStateChanged);
                 }
                 else {
-                    EventManager.RemoveEventListener(nameof(Event_OnClientStopped), Event_OnClientStopped);
+                    EventManager.Unsubscribe<ClientStopped>(Event_OnClientStopped);
                 }
 
-                EventManager.RemoveEventListener(nameof(Event_Everyone_OnPlayerHandednessChanged), Event_Everyone_OnPlayerHandednessChanged);
+                EventManager.Unsubscribe<PlayerHandednessChanged>(Event_OnPlayerHandednessChanged);
 
                 _hasRegisteredWithNamedMessageHandler = false;
                 _serverHasResponded = false;
                 _askServerForStartupDataCount = 0;
                 _playersCurve.Clear();
+                _chatManager = null;
+                lock (_loggedErrors)
+                    _loggedErrors.Clear();
 
                 try {
                     if (_curvedStickAsset != null)
