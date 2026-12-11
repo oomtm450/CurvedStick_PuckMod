@@ -52,6 +52,12 @@ namespace oomtm450PuckMod_CurvedStick {
         private const string CURVED_STICK_MESH_NAME_PREFIX = "curvedStickMesh_";
 
         /// <summary>
+        /// Const string, prefix of the name of the blade collider meshes baked by the mod (server-side).
+        /// Only meshes with this prefix are ever destroyed by the mod.
+        /// </summary>
+        private const string CURVED_STICK_COLLIDER_MESH_NAME_PREFIX = "curvedStickColliderMesh_";
+
+        /// <summary>
         /// Const string, tag used by the game for the blade colliders of a stick.
         /// </summary>
         private const string STICK_BLADE_TAG = "Stick Blade";
@@ -833,10 +839,31 @@ namespace oomtm450PuckMod_CurvedStick {
                 return stickMeshTransform.gameObject;
 
             // Fallback on the references kept by the game if the objects are not named as expected.
-            if (player.Stick && player.Stick.StickMesh)
+            // Never on a goalie stick: the curve is made for the attacker blade, and its colliders must stay as they are.
+            if (player.Stick && player.Stick.StickMesh && !IsGoalieStick(player, player.Stick))
                 return player.Stick.StickMesh.gameObject;
 
             return null;
+        }
+
+        /// <summary>
+        /// Function that tells if a stick was spawned from the goalie stick prefab of the game.
+        /// </summary>
+        /// <param name="player">Player, owner of the stick.</param>
+        /// <param name="stick">Stick, stick to check.</param>
+        /// <returns>Bool, true if the stick is a goalie stick, or if that can't be told.</returns>
+        private static bool IsGoalieStick(Player player, Stick stick) {
+            try {
+                Stick goaliePrefab = GetPrivateField<Stick>(typeof(Player), player, "stickGoaliePrefab");
+                if (goaliePrefab)
+                    return stick.gameObject.name.StartsWith(goaliePrefab.gameObject.name);
+            }
+            catch (Exception ex) {
+                LogErrorOnce($"Can't read {nameof(Player)}.stickGoaliePrefab.\n{ex}");
+            }
+
+            // Prefab not found : only trust a stick named as an attacker one.
+            return !stick.gameObject.name.Contains("Attacker");
         }
 
         /// <summary>
@@ -1251,11 +1278,20 @@ namespace oomtm450PuckMod_CurvedStick {
                 // Set stick mesh values.
                 SetTransformRotationForCurve(skinnedMeshRenderer, handedness, curve);
 
-                if (meshCollider.sharedMesh != null)
-                    UnityEngine.GameObject.Destroy(meshCollider.sharedMesh);
-                Mesh colliderMesh = new Mesh();
+                Mesh oldColliderMesh = meshCollider.sharedMesh;
+                Mesh colliderMesh = new Mesh {
+                    name = CURVED_STICK_COLLIDER_MESH_NAME_PREFIX + new System.Random().Next(1000000),
+                };
                 skinnedMeshRenderer.BakeMesh(colliderMesh);
                 meshCollider.sharedMesh = colliderMesh;
+
+                // Only destroy a collider mesh this mod baked. The first time a stick is curved, its collider still holds
+                // the mesh of the stick prefab, an asset shared by every stick spawned from that prefab: destroying it
+                // takes the blade collision away from all of them until the server restarts. Another mod can also have put
+                // the mesh of another stick here (MaxPractice did, with the blade mesh of the goalie stick prefab, which left
+                // every goalie blade without collision).
+                if (oldColliderMesh != null && oldColliderMesh != colliderMesh && oldColliderMesh.name.StartsWith(CURVED_STICK_COLLIDER_MESH_NAME_PREFIX))
+                    UnityEngine.GameObject.Destroy(oldColliderMesh);
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(SetCurvedStickMagicServer)}.\n{ex}");
