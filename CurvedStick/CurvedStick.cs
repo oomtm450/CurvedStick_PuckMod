@@ -523,6 +523,113 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         /// <summary>
+        /// Class that patches the OnDestroy method from StickMesh, so a stick frees the skin material
+        /// the game made for it.
+        /// The game's own OnDestroy reads stickMeshRenderer.material, which hands back a fresh copy
+        /// instead of the material SwapMaterial put there, so it destroys that copy and the real one stays
+        /// behind: one material per stick spawn. The game's method still runs after this.
+        /// The curved stick renderer shares the same material objects (StickMesh_SetSkinID_Patch), so they are freed once, here.
+        /// Meshes are left alone: the curved meshes are shared between sticks and freed in OnDisable.
+        /// </summary>
+        [HarmonyPatch(typeof(StickMesh), "OnDestroy")]
+        public class StickMesh_OnDestroy_Patch {
+            [HarmonyPrefix]
+            public static void Prefix(StickMesh __instance) {
+                try {
+                    foreach (MeshRenderer meshRenderer in __instance.GetComponentsInChildren<MeshRenderer>(true))
+                        RendererUtils_SwapMaterial_Patch.FreeMaterial(meshRenderer);
+                }
+                catch (Exception ex) {
+                    Logging.LogError($"Error in {nameof(StickMesh_OnDestroy_Patch)} Prefix().\n{ex}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Class that patches RendererUtils.SwapMaterial, which the game uses to give a stick its skin.
+        /// The game's version reads renderer.materials, which copies the material already in the slot, then
+        /// destroys that fresh copy instead of the material it replaces. So every time a stick's skin is set
+        /// again, the previous material stays behind.
+        /// The game's method is left to run as is. This only remembers the material it made for each renderer,
+        /// and frees the one from the previous swap. StickMesh_OnDestroy_Patch frees the last one.
+        /// </summary>
+        [HarmonyPatch(typeof(RendererUtils), nameof(RendererUtils.SwapMaterial))]
+        public class RendererUtils_SwapMaterial_Patch {
+            private const int PRUNE_THRESHOLD = 64;
+
+            /// <summary>
+            /// The material the game's SwapMaterial last made for each renderer.
+            /// </summary>
+            private static readonly Dictionary<MeshRenderer, Material> _swappedMaterials = new Dictionary<MeshRenderer, Material>();
+
+            [HarmonyPostfix]
+            public static void Postfix(MeshRenderer meshRenderer) {
+                try {
+                    if (!meshRenderer)
+                        return;
+
+                    // Read with sharedMaterial: material would make another copy.
+                    Material current = meshRenderer.sharedMaterial;
+
+                    if (_swappedMaterials.TryGetValue(meshRenderer, out Material previous)) {
+                        if (previous && previous != current)
+                            UnityEngine.Object.Destroy(previous);
+                    }
+                    else
+                        FreeDestroyedRenderers();
+
+                    if (current)
+                        _swappedMaterials[meshRenderer] = current;
+                    else
+                        _swappedMaterials.Remove(meshRenderer);
+                }
+                catch (Exception ex) {
+                    Logging.LogError($"Error in {nameof(RendererUtils_SwapMaterial_Patch)} Postfix().\n{ex}");
+                }
+            }
+
+            /// <summary>
+            /// Frees the material the game's SwapMaterial last made for the given renderer, if any.
+            /// </summary>
+            internal static void FreeMaterial(MeshRenderer meshRenderer) {
+                if (!meshRenderer || !_swappedMaterials.TryGetValue(meshRenderer, out Material material))
+                    return;
+
+                _swappedMaterials.Remove(meshRenderer);
+                if (material)
+                    UnityEngine.Object.Destroy(material);
+            }
+
+            /// <summary>
+            /// Forgets every material without destroying it, as live sticks still use them.
+            /// Used when the mod is disabled.
+            /// </summary>
+            internal static void Clear() {
+                _swappedMaterials.Clear();
+            }
+
+            // Renderers destroyed without StickMesh.OnDestroy running (never active, or not under a StickMesh):
+            // free their materials the next time a new renderer gets one, so the list cannot grow without end.
+            private static void FreeDestroyedRenderers() {
+                if (_swappedMaterials.Count < PRUNE_THRESHOLD)
+                    return;
+
+                List<MeshRenderer> gone = new List<MeshRenderer>();
+                foreach (KeyValuePair<MeshRenderer, Material> pair in _swappedMaterials) {
+                    if (pair.Key)
+                        continue;
+
+                    gone.Add(pair.Key);
+                    if (pair.Value)
+                        UnityEngine.Object.Destroy(pair.Value);
+                }
+
+                foreach (MeshRenderer key in gone)
+                    _swappedMaterials.Remove(key);
+            }
+        }
+
+        /// <summary>
         /// Class that patches the SetSkinID event from StickMesh.
         /// Used to give the material set by the game to the curved stick of the mod.
         /// </summary>
@@ -1941,6 +2048,7 @@ namespace oomtm450PuckMod_CurvedStick {
                 Logging.Log($"Disabling...", ServerConfig, true);
 
                 _harmony.UnpatchSelf();
+                RendererUtils_SwapMaterial_Patch.Clear();
 
                 Logging.Log($"Disabled.", ServerConfig, true);
                 return true;
