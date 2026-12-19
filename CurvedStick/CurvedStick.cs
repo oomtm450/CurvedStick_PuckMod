@@ -20,7 +20,7 @@ namespace oomtm450PuckMod_CurvedStick {
         /// <summary>
         /// Const string, version of the mod.
         /// </summary>
-        private const string MOD_VERSION = "0.5.0";
+        private const string MOD_VERSION = "0.5.0DEV";
 
         /// <summary>
         /// List of string, last released versions of the mod.
