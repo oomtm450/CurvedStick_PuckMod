@@ -51,6 +51,12 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
         public const int TIP_MIN = TIP_MAX * -1;
 
         /// <summary>
+        /// Const int, most the blade of the skater stick can be made longer, in percent of its length.
+        /// </summary>
+        public const int BLADE_LENGTH_MAX = 15;
+        public const int BLADE_LENGTH_MIN = 0;
+
+        /// <summary>
         /// Array of float, where the heel, middle, toe and tip joints are along the blade of the curved attacker stick of the assets
         /// (0 is where the blade leaves the shaft, 1 is the end of the blade).
         /// </summary>
@@ -146,6 +152,11 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
         /// Int, curve of the toe when the stick is a goalie stick. A goalie stick has no tip curve.
         /// </summary>
         public int GoalieToeCurve { get; set; } = 0;
+
+        /// <summary>
+        /// Int, how much longer the blade of the skater stick is, in percent of its length (0 leaves the blade as it is).
+        /// </summary>
+        public int BladeLength { get; set; } = BLADE_LENGTH_MIN;
 
         /// <summary>
         /// Bool, true if the stick has no curve.
@@ -339,11 +350,12 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
         }
 
         /// <summary>
-        /// Function that brings the curve within what is allowed for a skater stick : each value within its minimum and maximum,
-        /// then the whole curve not deeper than the NHL limit.
+        /// Function that brings the curve within what is allowed for a skater stick : each value within its minimum and maximum
+        /// (the length of the blade too), then the whole curve not deeper than the NHL limit.
         /// </summary>
         /// <returns>Bool, true if the values were lowered together because the curve was deeper than the NHL limit.</returns>
         internal bool CheckCurveValues() {
+            BladeLength = Math.Max(BLADE_LENGTH_MIN, Math.Min(BLADE_LENGTH_MAX, BladeLength));
             CheckJointValues();
             return LimitCurveDepth(SKATER_JOINT_BENDS, SKATER_MAX_CURVE_DEPTH);
         }

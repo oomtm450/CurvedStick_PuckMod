@@ -6,17 +6,11 @@ using UnityEngine;
 namespace oomtm450PuckMod_CurvedStick {
     /// <summary>
     /// Part of the CurvedStick class that makes the blade of the skater stick longer than the one of the assets of the mod.
+    /// Every player chooses how much longer the blade of their stick is (ClientConfig.BladeLength).
     /// The curved stick (client-side), the curved blade used for the collisions (server-side), their bones and the blade tape
     /// are all stretched the same way, along the length of the blade, from where the blade leaves the shaft.
     /// </summary>
     public partial class CurvedStick {
-        /// <summary>
-        /// Float, length of the blade of the skater stick compared to the one of the assets of the mod. 1 leaves the blade as it is.
-        /// The blade of the assets is about 2.6 times longer than it is high, the biggest blade allowed in the NHL
-        /// (12 1/2 inches long, 3 inches high) is about 4.2 times.
-        /// </summary>
-        private static readonly float ATTACKER_BLADE_LENGTH_MULTIPLIER = 1.15f;
-
         /// <summary>
         /// Dictionary of Mesh and BladeLengthening, how the blade of the meshes shared by the curved skater sticks (key) was made longer (value).
         /// </summary>
@@ -28,12 +22,14 @@ namespace oomtm450PuckMod_CurvedStick {
         /// </summary>
         /// <param name="mesh">Mesh, copy of the mesh of the stick or of the blade of the assets.</param>
         /// <param name="prefabSkinnedMeshRenderer">SkinnedMeshRenderer, renderer of the assets the mesh is from.</param>
-        private static void LengthenBlade(Mesh mesh, SkinnedMeshRenderer prefabSkinnedMeshRenderer) {
-            if (ATTACKER_BLADE_LENGTH_MULTIPLIER == 1f)
+        /// <param name="bladeLength">Int, how much longer the blade is made, in percent of its length. The blade of the assets is about
+        /// 2.6 times longer than it is high, the biggest blade allowed in the NHL (12 1/2 inches long, 3 inches high) is about 4.2 times.</param>
+        private static void LengthenBlade(Mesh mesh, SkinnedMeshRenderer prefabSkinnedMeshRenderer, int bladeLength) {
+            if (bladeLength <= 0)
                 return;
 
             Matrix4x4[] bindposes = mesh.bindposes;
-            BladeLengthening lengthening = BladeLengthening.Create(bindposes, prefabSkinnedMeshRenderer.bones, ATTACKER_BLADE_LENGTH_MULTIPLIER);
+            BladeLengthening lengthening = BladeLengthening.Create(bindposes, prefabSkinnedMeshRenderer.bones, 1f + bladeLength / 100f);
             if (lengthening == null) {
                 LogErrorOnce("The bones of the blade were not found in the assets, the blade of the skater stick can't be made longer.");
                 return;
@@ -74,38 +70,46 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         /// <summary>
-        /// Method that puts the bones of a curved stick where the mesh expects them (bind poses), keeping their rotation.
+        /// Function that gives a curved skater stick the mesh that has the blade length of its player, and moves its bones for that mesh.
+        /// </summary>
+        /// <param name="skinnedMeshRenderer">SkinnedMeshRenderer, renderer of the curved stick (client-side) or of the curved blade (server-side).</param>
+        /// <param name="prefabSkinnedMeshRenderer">SkinnedMeshRenderer, renderer of the assets of the mod.</param>
+        /// <param name="bladeLength">Int, how much longer the blade is, in percent of its length.</param>
+        /// <returns>Bool, true if the mesh of the stick was changed.</returns>
+        private static bool SetBladeLength(SkinnedMeshRenderer skinnedMeshRenderer, SkinnedMeshRenderer prefabSkinnedMeshRenderer, int bladeLength) {
+            Mesh mesh = GetSharedMesh(prefabSkinnedMeshRenderer, bladeLength);
+            if (skinnedMeshRenderer.sharedMesh == mesh)
+                return false;
+
+            skinnedMeshRenderer.sharedMesh = mesh;
+            SetBonesOnBindPoses(skinnedMeshRenderer);
+            return true;
+        }
+
+        /// <summary>
+        /// Method that puts the bones of a curved stick where its mesh expects them (bind poses), keeping their rotation.
         /// The bones are made from the assets of the mod, where the blade is shorter.
-        /// Has to be called when the bones were just made, before they are turned for the curve.
+        /// Every bone is placed from its parent bone, so it doesn't matter if the bones are already turned for a curve.
         /// </summary>
         /// <param name="skinnedMeshRenderer">SkinnedMeshRenderer, renderer of the curved stick or of the curved blade.</param>
         private static void SetBonesOnBindPoses(SkinnedMeshRenderer skinnedMeshRenderer) {
             Transform[] bones = skinnedMeshRenderer.bones;
             Matrix4x4[] bindposes = skinnedMeshRenderer.sharedMesh.bindposes;
-            int rootBoneIndex = Array.IndexOf(bones, skinnedMeshRenderer.rootBone);
-            if (rootBoneIndex < 0 || bindposes.Length != bones.Length)
+            if (bindposes.Length != bones.Length)
                 return;
 
-            // The root bone is where the blade leaves the shaft : it doesn't move, and gives where the mesh is.
-            Matrix4x4 meshToWorld = bones[rootBoneIndex].localToWorldMatrix * bindposes[rootBoneIndex];
+            for (int i = 0; i < bones.Length; i++) {
+                // The root bone is where the blade leaves the shaft : it doesn't move.
+                if (!bones[i] || bones[i] == skinnedMeshRenderer.rootBone)
+                    continue;
 
-            Vector3[] positions = new Vector3[bones.Length];
-            for (int i = 0; i < bones.Length; i++)
-                positions[i] = meshToWorld.MultiplyPoint3x4(bindposes[i].inverse.MultiplyPoint3x4(Vector3.zero));
+                int parentIndex = Array.IndexOf(bones, bones[i].parent);
+                if (parentIndex < 0)
+                    continue;
 
-            // Parents first, as moving a bone moves its children.
-            foreach (int i in Enumerable.Range(0, bones.Length).OrderBy(x => GetDepth(bones[x]))) {
-                if (i != rootBoneIndex)
-                    bones[i].position = positions[i];
+                // Where the bone is in the mesh, seen from its parent bone.
+                bones[i].localPosition = (bindposes[parentIndex] * bindposes[i].inverse).MultiplyPoint3x4(Vector3.zero);
             }
-        }
-
-        private static int GetDepth(Transform transform) {
-            int depth = 0;
-            for (Transform parent = transform.parent; parent; parent = parent.parent)
-                depth++;
-
-            return depth;
         }
 
         /// <summary>
