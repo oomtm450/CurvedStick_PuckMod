@@ -15,7 +15,7 @@ namespace oomtm450PuckMod_CurvedStick {
         /// The blade of the assets is about 2.6 times longer than it is high, the biggest blade allowed in the NHL
         /// (12 1/2 inches long, 3 inches high) is about 4.2 times.
         /// </summary>
-        private static readonly float ATTACKER_BLADE_LENGTH_MULTIPLIER = 1.25f;
+        private static readonly float ATTACKER_BLADE_LENGTH_MULTIPLIER = 1.2f;
 
         /// <summary>
         /// Dictionary of Mesh and BladeLengthening, how the blade of the meshes shared by the curved skater sticks (key) was made longer (value).

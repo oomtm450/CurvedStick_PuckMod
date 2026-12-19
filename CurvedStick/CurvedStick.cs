@@ -47,7 +47,17 @@ namespace oomtm450PuckMod_CurvedStick {
 
         private const string ASK_SERVER_FOR_DATA = Constants.MOD_NAME + "ASKDATA";
 
-        private static string HELP_MESSAGE { get; } = $"Curve stick commands:\n<b>/curve</b> - Adjust all curve values heel, middle, toe and tip ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX} {Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX} {Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX} {Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n<b>/resetcurve</b> - Reset all curve values\n<b>/heelcurve</b> - Adjust the curve on the heel ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX})\n<b>/middlecurve</b> - Adjust the curve on the middle ({Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX})\n<b>/toecurve</b> - Adjust the curve on the toe ({Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX})\n<b>/tipcurve</b> - Adjust the curve on the tip ({Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\nThe whole curve can't be deeper than the NHL limit (3/4 inch), the values are lowered together when it is.\nGoalie sticks use the heel, middle and toe curves, with a lower limit and no tip curve.\n";
+        /// <summary>
+        /// Array of string, names of the joints of the curve, as used in the chat commands (/heelcurve, /middlecurve, /toecurve, /tipcurve).
+        /// </summary>
+        private static readonly string[] CURVE_JOINT_NAMES = new string[] { "heel", "middle", "toe", "tip" };
+
+        /// <summary>
+        /// Const int, index of the tip in CURVE_JOINT_NAMES. The goalie stick has no tip curve.
+        /// </summary>
+        private const int TIP_JOINT_INDEX = 3;
+
+        private static string HELP_MESSAGE { get; } = $"Curve stick commands:\n<b>/curve</b> - Adjust all curve values heel, middle, toe and tip ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX} {Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX} {Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX} {Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n<b>/resetcurve</b> - Reset all curve values\n<b>/heelcurve</b> - Adjust the curve on the heel ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX})\n<b>/middlecurve</b> - Adjust the curve on the middle ({Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX})\n<b>/toecurve</b> - Adjust the curve on the toe ({Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX})\n<b>/tipcurve</b> - Adjust the curve on the tip ({Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\nThe whole curve can't be deeper than the NHL limit (3/4 inch), the values are lowered together when it is.\nAs a goalie, the commands change the curve of the goalie stick, which is saved apart from the skater one. It has no tip curve and a lower limit (1.5 cm).\n";
 
         private const ulong REPLAY_PLAYER_OFFSET = 1337UL;
 
@@ -341,140 +351,56 @@ namespace oomtm450PuckMod_CurvedStick {
                         content = content.ToLowerInvariant();
 
                         bool changeCurve = false;
-                        if (content.StartsWith(@"/curve") || content.StartsWith(@"/resetcurve")) {
+
+                        // A goalie changes the curve of the goalie stick, which is saved apart from the one of the skater stick.
+                        bool isGoalie = IsLocalPlayerGoalie();
+                        if ((content.StartsWith(@"/curve") && !content.StartsWith(@"/curvehelp")) || content.StartsWith(@"/resetcurve")) {
                             if (content.StartsWith(@"/resetcurve"))
                                 content += "0 0 0 0";
 
                             content = content.Replace("/resetcurve", "").Replace(@"/curve", "").Trim();
 
                             if (string.IsNullOrEmpty(content)) {
-                                AddClientChatMessage($"The curve is {FormatCurveStickForCommunication(ClientConfig).Replace(';', ' ')}");
+                                AddClientChatMessage($"The {(isGoalie ? "goalie " : "")}curve is {FormatCurveStickForChat(ClientConfig, isGoalie)}");
                                 return false;
                             }
                             else {
                                 string[] splittedMessageCurve = content.Split(' ');
-                                for (int i = 0; i < splittedMessageCurve.Length; i++) {
-                                    if (int.TryParse(splittedMessageCurve[i], out int curveValue)) {
-                                        switch (i) {
-                                            case 0:
-                                                if (curveValue > Configs.ClientConfig.HEEL_MAX)
-                                                    curveValue = Configs.ClientConfig.HEEL_MAX;
-                                                else if (curveValue < Configs.ClientConfig.HEEL_MIN)
-                                                    curveValue = Configs.ClientConfig.HEEL_MIN;
+                                for (int i = 0; i < splittedMessageCurve.Length && i < CURVE_JOINT_NAMES.Length; i++) {
+                                    if (!int.TryParse(splittedMessageCurve[i], out int curveValue))
+                                        continue;
 
-                                                ClientConfig.HeelCurve = curveValue;
-                                                break;
-
-                                            case 1:
-                                                if (curveValue > Configs.ClientConfig.MIDDLE_MAX)
-                                                    curveValue = Configs.ClientConfig.MIDDLE_MAX;
-                                                else if (curveValue < Configs.ClientConfig.MIDDLE_MIN)
-                                                    curveValue = Configs.ClientConfig.MIDDLE_MIN;
-
-                                                ClientConfig.MiddleCurve = curveValue;
-                                                break;
-
-                                            case 2:
-                                                if (curveValue > Configs.ClientConfig.TOE_MAX)
-                                                    curveValue = Configs.ClientConfig.TOE_MAX;
-                                                else if (curveValue < Configs.ClientConfig.TOE_MIN)
-                                                    curveValue = Configs.ClientConfig.TOE_MIN;
-
-                                                ClientConfig.ToeCurve = curveValue;
-                                                break;
-
-                                            case 3:
-                                                if (curveValue > Configs.ClientConfig.TIP_MAX)
-                                                    curveValue = Configs.ClientConfig.TIP_MAX;
-                                                else if (curveValue < Configs.ClientConfig.TIP_MIN)
-                                                    curveValue = Configs.ClientConfig.TIP_MIN;
-
-                                                ClientConfig.TipCurve = curveValue;
-                                                break;
-                                        }
-
+                                    if (SetClientCurveValue(i, curveValue, isGoalie))
                                         changeCurve = true;
-                                    }
                                 }
                             }
                         }
-                        else if (content.StartsWith(@"/heelcurve")) {
-                            content = content.Replace(@"/heelcurve", "").Trim();
+                        else {
+                            for (int i = 0; i < CURVE_JOINT_NAMES.Length; i++) {
+                                string command = $"/{CURVE_JOINT_NAMES[i]}curve";
+                                if (!content.StartsWith(command))
+                                    continue;
 
-                            if (string.IsNullOrEmpty(content)) {
-                                AddClientChatMessage($"The heel curve is {ClientConfig.HeelCurve}");
-                                return false;
-                            }
-                            else {
-                                if (int.TryParse(content, out int heelCurveValue)) {
-                                    if (heelCurveValue > Configs.ClientConfig.HEEL_MAX)
-                                        heelCurveValue = Configs.ClientConfig.HEEL_MAX;
-                                    else if (heelCurveValue < Configs.ClientConfig.HEEL_MIN)
-                                        heelCurveValue = Configs.ClientConfig.HEEL_MIN;
+                                content = content.Replace(command, "").Trim();
 
-                                    ClientConfig.HeelCurve = heelCurveValue;
+                                if (isGoalie && i == TIP_JOINT_INDEX) {
+                                    AddClientChatMessage("The goalie stick has no tip curve.");
+                                    return false;
+                                }
+
+                                if (string.IsNullOrEmpty(content)) {
+                                    AddClientChatMessage($"The {(isGoalie ? "goalie " : "")}{CURVE_JOINT_NAMES[i]} curve is {GetClientCurveValue(i, isGoalie)}");
+                                    return false;
+                                }
+
+                                if (int.TryParse(content, out int curveValue) && SetClientCurveValue(i, curveValue, isGoalie))
                                     changeCurve = true;
-                                }
+
+                                break;
                             }
                         }
-                        else if (content.StartsWith(@"/middlecurve")) {
-                            content = content.Replace(@"/middlecurve", "").Trim();
 
-                            if (string.IsNullOrEmpty(content)) {
-                                AddClientChatMessage($"The middle curve is {ClientConfig.MiddleCurve}");
-                                return false;
-                            }
-                            else {
-                                if (int.TryParse(content, out int middleCurveValue)) {
-                                    if (middleCurveValue > Configs.ClientConfig.MIDDLE_MAX)
-                                        middleCurveValue = Configs.ClientConfig.MIDDLE_MAX;
-                                    else if (middleCurveValue < Configs.ClientConfig.MIDDLE_MIN)
-                                        middleCurveValue = Configs.ClientConfig.MIDDLE_MIN;
-
-                                    ClientConfig.MiddleCurve = middleCurveValue;
-                                    changeCurve = true;
-                                }
-                            }
-                        }
-                        else if (content.StartsWith(@"/toecurve")) {
-                            content = content.Replace(@"/toecurve", "").Trim();
-
-                            if (string.IsNullOrEmpty(content)) {
-                                AddClientChatMessage($"The toe curve is {ClientConfig.ToeCurve}");
-                                return false;
-                            }
-                            else {
-                                if (int.TryParse(content, out int toeCurveValue)) {
-                                    if (toeCurveValue > Configs.ClientConfig.TOE_MAX)
-                                        toeCurveValue = Configs.ClientConfig.TOE_MAX;
-                                    else if (toeCurveValue < Configs.ClientConfig.TOE_MIN)
-                                        toeCurveValue = Configs.ClientConfig.TOE_MIN;
-
-                                    ClientConfig.ToeCurve = toeCurveValue;
-                                    changeCurve = true;
-                                }
-                            }
-                        }
-                        else if (content.StartsWith(@"/tipcurve")) {
-                            content = content.Replace(@"/tipcurve", "").Trim();
-
-                            if (string.IsNullOrEmpty(content)) {
-                                AddClientChatMessage($"The tip curve is {ClientConfig.TipCurve}");
-                                return false;
-                            }
-                            else {
-                                if (int.TryParse(content, out int tipCurveValue)) {
-                                    if (tipCurveValue > Configs.ClientConfig.TIP_MAX)
-                                        tipCurveValue = Configs.ClientConfig.TIP_MAX;
-                                    else if (tipCurveValue < Configs.ClientConfig.TIP_MIN)
-                                        tipCurveValue = Configs.ClientConfig.TIP_MIN;
-
-                                    ClientConfig.TipCurve = tipCurveValue;
-                                    changeCurve = true;
-                                }
-                            }
-                        }
-                        else if (content.StartsWith(@"/curvehelp")) {
+                        if (content.StartsWith(@"/curvehelp")) {
                             AddClientChatMessage(HELP_MESSAGE);
                             return false;
                         }
@@ -871,12 +797,10 @@ namespace oomtm450PuckMod_CurvedStick {
                             _playersCurve.Add(clientId, curveNewCurveStickValues);
                         }
 
-                        curveNewCurveStickValues.HeelCurve = int.Parse(splittedDataStrNewCurveStickValues[0]);
-                        curveNewCurveStickValues.MiddleCurve = int.Parse(splittedDataStrNewCurveStickValues[1]);
-                        curveNewCurveStickValues.ToeCurve = int.Parse(splittedDataStrNewCurveStickValues[2]);
-                        curveNewCurveStickValues.TipCurve = int.Parse(splittedDataStrNewCurveStickValues[3]);
+                        ReadCurveStickFromCommunication(curveNewCurveStickValues, splittedDataStrNewCurveStickValues, 0);
 
                         curveNewCurveStickValues.CheckCurveValues();
+                        curveNewCurveStickValues.CheckGoalieCurveValues();
 
                         _sticksToUpdate.Add(clientId);
                         break;
@@ -896,10 +820,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     _playersCurve.Add(clientId, curveSetCurvedStick);
                 }
 
-                curveSetCurvedStick.HeelCurve = int.Parse(splittedDataStrSetCurvedStick[1]);
-                curveSetCurvedStick.MiddleCurve = int.Parse(splittedDataStrSetCurvedStick[2]);
-                curveSetCurvedStick.ToeCurve = int.Parse(splittedDataStrSetCurvedStick[3]);
-                curveSetCurvedStick.TipCurve = int.Parse(splittedDataStrSetCurvedStick[4]);
+                ReadCurveStickFromCommunication(curveSetCurvedStick, splittedDataStrSetCurvedStick, 1);
 
                 Player player = PlayerRegistry.GetPlayerByClientId(clientId);
                 if (player == null || !player)
@@ -1453,7 +1374,7 @@ namespace oomtm450PuckMod_CurvedStick {
             _pendingTapeMeshes[tapeMesh] = new List<KeyValuePair<MeshFilter, SkinnedMeshRenderer>> {
                 new KeyValuePair<MeshFilter, SkinnedMeshRenderer>(tapeMeshFilter, stickSkinnedMeshRenderer),
             };
-            _curvedStickAsset.StartCoroutine(CreateCurvedTapeMesh(tapeMesh, tapeVertices, tapeToStickMesh, stickSkin, rootBoneIndex));
+            _curvedStickAsset.StartCoroutine(CreateCurvedTapeMesh(tapeMesh, tapeVertices, tapeToStickMesh, stickSkin, rootBoneIndex, GetGoalieSkinnedMeshRig(stickMesh)));
             return null;
         }
 
@@ -1466,8 +1387,9 @@ namespace oomtm450PuckMod_CurvedStick {
         /// <param name="tapeToStickMesh">Matrix4x4, matrix from the space of the tape mesh to the space of the curved stick mesh.</param>
         /// <param name="stickSkin">StickSkin, skinning data of the curved stick mesh.</param>
         /// <param name="rootBoneIndex">Int, index of the root bone of the curved stick.</param>
+        /// <param name="goalieBladeRig">GoalieBladeRig, rig of the stick if it is a goalie stick, null if not.</param>
         private static System.Collections.IEnumerator CreateCurvedTapeMesh(Mesh tapeMesh, Vector3[] tapeVertices, Matrix4x4 tapeToStickMesh, StickSkin stickSkin,
-            int rootBoneIndex) {
+            int rootBoneIndex, GoalieBladeRig goalieBladeRig) {
             BoneWeight[] tapeBoneWeights = new BoneWeight[tapeVertices.Length];
             int[] blendBones = new int[12];
             float[] blendWeights = new float[12];
@@ -1475,7 +1397,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
             int nextVertex = 0;
             while (nextVertex >= 0 && nextVertex < tapeVertices.Length) {
-                nextVertex = SetTapeBoneWeights(tapeBoneWeights, tapeVertices, nextVertex, tapeToStickMesh, stickSkin, rootBoneIndex, blendBones, blendWeights, stopwatch);
+                nextVertex = SetTapeBoneWeights(tapeBoneWeights, tapeVertices, nextVertex, tapeToStickMesh, stickSkin, rootBoneIndex, goalieBladeRig, blendBones, blendWeights, stopwatch);
                 if (nextVertex >= 0 && nextVertex < tapeVertices.Length) {
                     yield return null;
                     stopwatch.Restart();
@@ -1490,11 +1412,20 @@ namespace oomtm450PuckMod_CurvedStick {
         /// </summary>
         /// <returns>Int, index of the next vertex to set, or -1 if there was an error.</returns>
         private static int SetTapeBoneWeights(BoneWeight[] tapeBoneWeights, Vector3[] tapeVertices, int firstVertex, Matrix4x4 tapeToStickMesh, StickSkin stickSkin,
-            int rootBoneIndex, int[] blendBones, float[] blendWeights, System.Diagnostics.Stopwatch stopwatch) {
+            int rootBoneIndex, GoalieBladeRig goalieBladeRig, int[] blendBones, float[] blendWeights, System.Diagnostics.Stopwatch stopwatch) {
             try {
+                float[] goalieWeights = goalieBladeRig != null ? new float[GOALIE_BONE_NAMES.Length] : null;
+
                 for (int i = firstVertex; i < tapeVertices.Length; i++) {
                     if ((i & 31) == 0 && i != firstVertex && stopwatch.Elapsed.TotalMilliseconds >= MAX_TAPE_SKINNING_MILLISECONDS_PER_FRAME)
                         return i;
+
+                    // The rig of a goalie stick gives the weights of any point of the stick, so the tape gets the exact ones.
+                    if (goalieBladeRig != null) {
+                        goalieBladeRig.GetWeights(tapeToStickMesh.MultiplyPoint3x4(tapeVertices[i]), goalieWeights);
+                        tapeBoneWeights[i] = GetGoalieBoneWeight(goalieWeights);
+                        continue;
+                    }
 
                     int closestTriangle = stickSkin.GetClosestTriangle(tapeToStickMesh.MultiplyPoint3x4(tapeVertices[i]), out float u, out float v, out float w);
                     if (closestTriangle == -1) {
@@ -2100,9 +2031,11 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         private static void SendNewCurvedStickValues() {
-            if (ClientConfig.CheckCurveValues()) {
-                AddClientChatMessage($"The curve was lowered to {FormatCurveStickForCommunication(ClientConfig).Replace(';', ' ')} to stay within the NHL limit (3/4 inch deep).");
-            }
+            if (ClientConfig.CheckCurveValues())
+                AddClientChatMessage($"The curve was lowered to {FormatCurveStickForChat(ClientConfig, false)} to stay within the NHL limit (3/4 inch deep).");
+
+            if (ClientConfig.CheckGoalieCurveValues())
+                AddClientChatMessage($"The goalie curve was lowered to {FormatCurveStickForChat(ClientConfig, true)} to stay within the limit of a goalie stick (1.5 cm deep).");
 
             ClientConfig.Save();
             NetworkCommunication.SendData(
@@ -2113,8 +2046,130 @@ namespace oomtm450PuckMod_CurvedStick {
                 ClientConfig);
         }
 
+        /// <summary>
+        /// Function that writes the curves of a player for the messages between the server and the clients :
+        /// the heel, middle, toe and tip curves of the skater stick, then the heel, middle and toe curves of the goalie stick.
+        /// The goalie curves are at the end, so a mod version that doesn't know them still reads the skater ones.
+        /// </summary>
+        /// <param name="config">ClientConfig, curves of the player.</param>
+        /// <returns>String, curves separated by semicolons.</returns>
         private static string FormatCurveStickForCommunication(Configs.ClientConfig config) {
-            return $"{config.HeelCurve};{config.MiddleCurve};{config.ToeCurve};{config.TipCurve}";
+            return $"{config.HeelCurve};{config.MiddleCurve};{config.ToeCurve};{config.TipCurve};{config.GoalieHeelCurve};{config.GoalieMiddleCurve};{config.GoalieToeCurve}";
+        }
+
+        /// <summary>
+        /// Method that reads the curves of a player written by FormatCurveStickForCommunication.
+        /// If the goalie curves are missing (message from a mod version that doesn't know them), the goalie stick takes
+        /// the heel, middle and toe curves of the skater stick, which is what that version does.
+        /// </summary>
+        /// <param name="curve">ClientConfig, curves of the player to set.</param>
+        /// <param name="values">Array of string, splitted message.</param>
+        /// <param name="index">Int, index of the first curve value in the splitted message.</param>
+        private static void ReadCurveStickFromCommunication(Configs.ClientConfig curve, string[] values, int index) {
+            curve.HeelCurve = int.Parse(values[index]);
+            curve.MiddleCurve = int.Parse(values[index + 1]);
+            curve.ToeCurve = int.Parse(values[index + 2]);
+            curve.TipCurve = int.Parse(values[index + 3]);
+
+            if (values.Length >= index + 7) {
+                curve.GoalieHeelCurve = int.Parse(values[index + 4]);
+                curve.GoalieMiddleCurve = int.Parse(values[index + 5]);
+                curve.GoalieToeCurve = int.Parse(values[index + 6]);
+            }
+            else {
+                curve.GoalieHeelCurve = curve.HeelCurve;
+                curve.GoalieMiddleCurve = curve.MiddleCurve;
+                curve.GoalieToeCurve = curve.ToeCurve;
+            }
+        }
+
+        /// <summary>
+        /// Function that writes a curve to show it in the chat.
+        /// </summary>
+        /// <param name="config">ClientConfig, curves of the player.</param>
+        /// <param name="isGoalie">Bool, true to write the curve of the goalie stick (heel, middle, toe),
+        /// false for the one of the skater stick (heel, middle, toe, tip).</param>
+        /// <returns>String, curve values separated by spaces.</returns>
+        private static string FormatCurveStickForChat(Configs.ClientConfig config, bool isGoalie) {
+            if (isGoalie)
+                return $"{config.GoalieHeelCurve} {config.GoalieMiddleCurve} {config.GoalieToeCurve}";
+
+            return $"{config.HeelCurve} {config.MiddleCurve} {config.ToeCurve} {config.TipCurve}";
+        }
+
+        /// <summary>
+        /// Function that tells if the local player is playing as a goalie.
+        /// </summary>
+        /// <returns>Bool, true if the local player is a goalie.</returns>
+        private static bool IsLocalPlayerGoalie() {
+            Player localPlayer = PlayerRegistry.LocalPlayer;
+            return localPlayer && localPlayer.Role == PlayerRole.Goalie;
+        }
+
+        /// <summary>
+        /// Function that reads a curve value of the client config.
+        /// </summary>
+        /// <param name="jointIndex">Int, index of the joint in CURVE_JOINT_NAMES.</param>
+        /// <param name="isGoalie">Bool, true for the curve of the goalie stick, false for the one of the skater stick.</param>
+        /// <returns>Int, curve value.</returns>
+        private static int GetClientCurveValue(int jointIndex, bool isGoalie) {
+            switch (jointIndex) {
+                case 0:
+                    return isGoalie ? ClientConfig.GoalieHeelCurve : ClientConfig.HeelCurve;
+
+                case 1:
+                    return isGoalie ? ClientConfig.GoalieMiddleCurve : ClientConfig.MiddleCurve;
+
+                case 2:
+                    return isGoalie ? ClientConfig.GoalieToeCurve : ClientConfig.ToeCurve;
+
+                default:
+                    return isGoalie ? 0 : ClientConfig.TipCurve;
+            }
+        }
+
+        /// <summary>
+        /// Function that sets a curve value of the client config, kept within the minimum and maximum of its joint.
+        /// </summary>
+        /// <param name="jointIndex">Int, index of the joint in CURVE_JOINT_NAMES.</param>
+        /// <param name="curveValue">Int, curve value.</param>
+        /// <param name="isGoalie">Bool, true for the curve of the goalie stick, false for the one of the skater stick.</param>
+        /// <returns>Bool, true if a value was set. False for the tip of the goalie stick, which has no tip curve.</returns>
+        private static bool SetClientCurveValue(int jointIndex, int curveValue, bool isGoalie) {
+            switch (jointIndex) {
+                case 0:
+                    curveValue = Math.Max(Configs.ClientConfig.HEEL_MIN, Math.Min(Configs.ClientConfig.HEEL_MAX, curveValue));
+                    if (isGoalie)
+                        ClientConfig.GoalieHeelCurve = curveValue;
+                    else
+                        ClientConfig.HeelCurve = curveValue;
+                    return true;
+
+                case 1:
+                    curveValue = Math.Max(Configs.ClientConfig.MIDDLE_MIN, Math.Min(Configs.ClientConfig.MIDDLE_MAX, curveValue));
+                    if (isGoalie)
+                        ClientConfig.GoalieMiddleCurve = curveValue;
+                    else
+                        ClientConfig.MiddleCurve = curveValue;
+                    return true;
+
+                case 2:
+                    curveValue = Math.Max(Configs.ClientConfig.TOE_MIN, Math.Min(Configs.ClientConfig.TOE_MAX, curveValue));
+                    if (isGoalie)
+                        ClientConfig.GoalieToeCurve = curveValue;
+                    else
+                        ClientConfig.ToeCurve = curveValue;
+                    return true;
+
+                case TIP_JOINT_INDEX:
+                    if (isGoalie)
+                        return false;
+
+                    ClientConfig.TipCurve = Math.Max(Configs.ClientConfig.TIP_MIN, Math.Min(Configs.ClientConfig.TIP_MAX, curveValue));
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>

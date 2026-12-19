@@ -133,6 +133,21 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
         public float TipCurveF => ((float)TipCurve) / 1000f;
 
         /// <summary>
+        /// Int, curve of the heel when the stick is a goalie stick.
+        /// </summary>
+        public int GoalieHeelCurve { get; set; } = 0;
+
+        /// <summary>
+        /// Int, curve of the middle when the stick is a goalie stick.
+        /// </summary>
+        public int GoalieMiddleCurve { get; set; } = 0;
+
+        /// <summary>
+        /// Int, curve of the toe when the stick is a goalie stick. A goalie stick has no tip curve.
+        /// </summary>
+        public int GoalieToeCurve { get; set; } = 0;
+
+        /// <summary>
         /// Bool, true if the stick has no curve.
         /// </summary>
         [JsonIgnore]
@@ -212,23 +227,45 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
         }
 
         /// <summary>
-        /// Function that returns the curve to use when the stick is a goalie stick : the heel, middle and toe curves, no tip curve,
-        /// lowered if the curve is deeper than what is allowed for a goalie stick.
-        /// The values of the config are not changed, so the full curve is back when the player takes a skater stick again.
+        /// Function that returns the curve to use when the stick is a goalie stick : the goalie heel, middle and toe curves
+        /// as the heel, middle and toe curves, and no tip curve, lowered if the curve is deeper than what is allowed for a goalie stick.
+        /// The values of the config are not changed.
         /// </summary>
         /// <returns>ClientConfig, copy of the config with the curve of the goalie stick.</returns>
         internal ClientConfig GetGoalieCurve() {
+            return GetGoalieCurve(out _);
+        }
+
+        /// <summary>
+        /// Function that returns the curve to use when the stick is a goalie stick (see GetGoalieCurve).
+        /// </summary>
+        /// <param name="curveLowered">Bool, true if the values were lowered together because the curve was deeper than the limit.</param>
+        /// <returns>ClientConfig, copy of the config with the curve of the goalie stick.</returns>
+        private ClientConfig GetGoalieCurve(out bool curveLowered) {
             ClientConfig goalieCurve = new ClientConfig {
                 LogInfo = LogInfo,
-                HeelCurve = HeelCurve,
-                MiddleCurve = MiddleCurve,
-                ToeCurve = ToeCurve,
+                HeelCurve = GoalieHeelCurve,
+                MiddleCurve = GoalieMiddleCurve,
+                ToeCurve = GoalieToeCurve,
                 TipCurve = 0,
             };
 
             goalieCurve.CheckJointValues();
-            goalieCurve.LimitCurveDepth(GOALIE_JOINT_BENDS, GOALIE_MAX_CURVE_DEPTH);
+            curveLowered = goalieCurve.LimitCurveDepth(GOALIE_JOINT_BENDS, GOALIE_MAX_CURVE_DEPTH);
             return goalieCurve;
+        }
+
+        /// <summary>
+        /// Function that brings the goalie curve within what is allowed for a goalie stick : each value within its minimum and maximum,
+        /// then the whole curve not deeper than the limit of a goalie stick.
+        /// </summary>
+        /// <returns>Bool, true if the values were lowered together because the curve was deeper than the limit of a goalie stick.</returns>
+        internal bool CheckGoalieCurveValues() {
+            ClientConfig goalieCurve = GetGoalieCurve(out bool curveLowered);
+            GoalieHeelCurve = goalieCurve.HeelCurve;
+            GoalieMiddleCurve = goalieCurve.MiddleCurve;
+            GoalieToeCurve = goalieCurve.ToeCurve;
+            return curveLowered;
         }
 
         /// <summary>

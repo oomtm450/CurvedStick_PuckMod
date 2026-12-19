@@ -24,10 +24,11 @@ namespace oomtm450PuckMod_CurvedStick {
         private const float GOALIE_JOINT_BLEND = 0.08f;
 
         /// <summary>
-        /// Const float, how far above and under the blade the curve fades out, as a part of the height of the blade.
-        /// Keeps the paddle and the shaft out of the curve.
+        /// Const int, number of pieces the goalie stick mesh is cut in along the blade around each joint. (client-side)
+        /// The mesh of the game has few points along its blade, too few to bend : without the cuts the blade stays straight
+        /// between its points and comes out of the blade tape, which has many points and follows the curve.
         /// </summary>
-        private const float GOALIE_BLADE_HEIGHT_MARGIN = 0.25f;
+        private const int GOALIE_JOINT_CUT_COUNT = 8;
         #endregion
 
         #region Fields
@@ -40,6 +41,11 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Dictionary of Mesh and GoalieBladeRig, rig (value) of the goalie stick meshes of the game (key), in the space of the mesh. (client-side)
         /// </summary>
         private static readonly Dictionary<Mesh, GoalieBladeRig> _goalieStickRigs = new Dictionary<Mesh, GoalieBladeRig>();
+
+        /// <summary>
+        /// Dictionary of Mesh and GoalieBladeRig, rig (value) of the skinned copies made by the mod of the goalie stick meshes (key). (client-side)
+        /// </summary>
+        private static readonly Dictionary<Mesh, GoalieBladeRig> _goalieSkinnedMeshRigs = new Dictionary<Mesh, GoalieBladeRig>();
         #endregion
 
         /// <summary>
@@ -64,6 +70,7 @@ namespace oomtm450PuckMod_CurvedStick {
         private static void ClearGoalieStickData() {
             _attackerCurveModel = null;
             _goalieStickRigs.Clear();
+            _goalieSkinnedMeshRigs.Clear();
         }
 
         #region Client-Side
@@ -186,19 +193,12 @@ namespace oomtm450PuckMod_CurvedStick {
             }
 
             if (!_sharedMeshes.TryGetValue(sourceMesh, out Mesh skinnedMesh) || !skinnedMesh) {
-                Vector3[] vertices = sourceMesh.vertices;
-                BoneWeight[] boneWeights = new BoneWeight[vertices.Length];
-                float[] weights = new float[GOALIE_BONE_NAMES.Length];
-                for (int i = 0; i < vertices.Length; i++) {
-                    rig.GetWeights(vertices[i], weights);
-                    boneWeights[i] = GetGoalieBoneWeight(weights);
-                }
-
-                skinnedMesh = UnityEngine.Object.Instantiate(sourceMesh);
-                skinnedMesh.name = CURVED_STICK_MESH_NAME_PREFIX + new System.Random().Next(1000000);
-                skinnedMesh.boneWeights = boneWeights;
-                skinnedMesh.bindposes = bindposes;
+                skinnedMesh = CreateGoalieSkinnedMesh(sourceMesh, rig, bindposes);
                 _sharedMeshes[sourceMesh] = skinnedMesh;
+
+                foreach (Mesh destroyedMesh in _goalieSkinnedMeshRigs.Keys.Where(x => !x).ToList())
+                    _goalieSkinnedMeshRigs.Remove(destroyedMesh);
+                _goalieSkinnedMeshRigs[skinnedMesh] = rig;
             }
 
             SkinnedMeshRenderer skinnedMeshRenderer = curvedStickGameObject.AddComponent<SkinnedMeshRenderer>();
@@ -217,6 +217,44 @@ namespace oomtm450PuckMod_CurvedStick {
             skinnedMeshRenderer.localBounds = localBounds;
 
             return skinnedMeshRenderer;
+        }
+
+        /// <summary>
+        /// Function that makes the skinned copy of a goalie stick mesh of the game : the mesh is cut along the blade around each joint,
+        /// so the blade has enough points to bend, then every point gets the weights of the bones of the rig. (client-side)
+        /// </summary>
+        /// <param name="sourceMesh">Mesh, goalie stick mesh of the game.</param>
+        /// <param name="rig">GoalieBladeRig, rig of the mesh.</param>
+        /// <param name="bindposes">Array of Matrix4x4, bind poses of the bones of the rig.</param>
+        /// <returns>Mesh, skinned copy of the mesh.</returns>
+        private static Mesh CreateGoalieSkinnedMesh(Mesh sourceMesh, GoalieBladeRig rig, Matrix4x4[] bindposes) {
+            MeshCutter meshCutter = new MeshCutter(sourceMesh, rig);
+            foreach (float cutPosition in rig.GetCutPositions(GOALIE_JOINT_CUT_COUNT))
+                meshCutter.Cut(cutPosition);
+
+            Mesh skinnedMesh = meshCutter.CreateMesh();
+            skinnedMesh.name = CURVED_STICK_MESH_NAME_PREFIX + new System.Random().Next(1000000);
+
+            Vector3[] vertices = skinnedMesh.vertices;
+            BoneWeight[] boneWeights = new BoneWeight[vertices.Length];
+            float[] weights = new float[GOALIE_BONE_NAMES.Length];
+            for (int i = 0; i < vertices.Length; i++) {
+                rig.GetWeights(vertices[i], weights);
+                boneWeights[i] = GetGoalieBoneWeight(weights);
+            }
+
+            skinnedMesh.boneWeights = boneWeights;
+            skinnedMesh.bindposes = bindposes;
+            return skinnedMesh;
+        }
+
+        /// <summary>
+        /// Function that returns the rig of the skinned copy of a goalie stick mesh. (client-side)
+        /// </summary>
+        /// <param name="skinnedMesh">Mesh, mesh of a curved stick.</param>
+        /// <returns>GoalieBladeRig, rig of the mesh, or null if the mesh is not the one of a goalie stick.</returns>
+        private static GoalieBladeRig GetGoalieSkinnedMeshRig(Mesh skinnedMesh) {
+            return _goalieSkinnedMeshRigs.TryGetValue(skinnedMesh, out GoalieBladeRig rig) ? rig : null;
         }
 
         /// <summary>
@@ -800,13 +838,6 @@ namespace oomtm450PuckMod_CurvedStick {
             private Vector3 _lengthDirection;
 
             /// <summary>
-            /// Vector3, direction of the height of the blade.
-            /// </summary>
-            private Vector3 _heightDirection;
-
-            private float _heightMin, _heightMax;
-
-            /// <summary>
             /// Array of float, position of each joint along the length of the blade.
             /// </summary>
             private float[] _jointLengthPositions;
@@ -847,7 +878,6 @@ namespace oomtm450PuckMod_CurvedStick {
                 // The blade is long, not as high, and thin : its length is where its points are the most spread.
                 GetPrincipalAxes(bladeVertices, out Vector3 center, out Vector3[] axes, out _);
                 Vector3 lengthDirection = axes[0];
-                Vector3 heightDirection = axes[1];
 
                 float min = float.MaxValue, max = float.MinValue;
                 foreach (Vector3 vertex in bladeVertices) {
@@ -869,17 +899,8 @@ namespace oomtm450PuckMod_CurvedStick {
                 GoalieBladeRig rig = new GoalieBladeRig {
                     _origin = center + lengthDirection * min,
                     _lengthDirection = lengthDirection,
-                    _heightDirection = heightDirection,
-                    _heightMin = float.MaxValue,
-                    _heightMax = float.MinValue,
                     Length = max - min,
                 };
-
-                foreach (Vector3 vertex in bladeVertices) {
-                    float height = Vector3.Dot(vertex - rig._origin, heightDirection);
-                    rig._heightMin = Math.Min(rig._heightMin, height);
-                    rig._heightMax = Math.Max(rig._heightMax, height);
-                }
 
                 // The joints are at the same places along the blade as on the attacker stick.
                 int jointCount = attackerCurveModel.JointCount;
@@ -932,6 +953,23 @@ namespace oomtm450PuckMod_CurvedStick {
             }
 
             /// <summary>
+            /// Function that returns where to cut a mesh along the length of the blade so it can bend : the blade only bends around
+            /// its joints, where it goes from a bone to the next.
+            /// </summary>
+            /// <param name="cutCount">Int, number of pieces to cut the blade in around each joint.</param>
+            /// <returns>List of float, positions of the cuts along the length of the blade, from the heel to the toe.</returns>
+            internal List<float> GetCutPositions(int cutCount) {
+                List<float> cutPositions = new List<float>();
+                for (int i = 0; i < _jointLengthPositions.Length; i++) {
+                    for (int cut = 0; cut <= cutCount; cut++)
+                        cutPositions.Add(_jointLengthPositions[i] - _jointBlends[i] + 2f * _jointBlends[i] * cut / cutCount);
+                }
+
+                cutPositions.Sort();
+                return cutPositions;
+            }
+
+            /// <summary>
             /// Function that returns where a point is along the length of the blade, from its heel end.
             /// </summary>
             internal float GetLengthPosition(Vector3 point) {
@@ -941,27 +979,17 @@ namespace oomtm450PuckMod_CurvedStick {
             /// <summary>
             /// Method that gives how much a point of the stick follows each bone (the base, then one per joint).
             /// A point follows the last joint that is before it on the blade, and goes smoothly from a bone to the next around a joint.
-            /// The points that are above or under the blade (paddle, shaft) stay on the base.
+            /// The paddle and the shaft are before the first joint, so they stay on the base.
             /// </summary>
             /// <param name="point">Vector3, point of the stick.</param>
             /// <param name="weights">Array of float, filled with the weight of each bone, their sum is 1.</param>
             internal void GetWeights(Vector3 point, float[] weights) {
                 float lengthPosition = Vector3.Dot(point - _origin, _lengthDirection);
-                float height = Vector3.Dot(point - _origin, _heightDirection);
-
-                float margin = Math.Max(_heightMax - _heightMin, Length * 0.0001f) * GOALIE_BLADE_HEIGHT_MARGIN;
-                float onBlade = 1f;
-                if (height > _heightMax)
-                    onBlade = 1f - (height - _heightMax) / margin;
-                else if (height < _heightMin)
-                    onBlade = 1f - (_heightMin - height) / margin;
-                onBlade = Math.Max(0f, onBlade);
-
                 float previous = 1f;
                 for (int i = 0; i < _jointLengthPositions.Length; i++) {
                     float t = (lengthPosition - (_jointLengthPositions[i] - _jointBlends[i])) / (2f * _jointBlends[i]);
                     t = Math.Max(0f, Math.Min(1f, t));
-                    float after = Math.Min(previous, t * t * (3f - 2f * t) * onBlade);
+                    float after = Math.Min(previous, t * t * (3f - 2f * t));
 
                     weights[i] = previous - after;
                     previous = after;
@@ -1002,6 +1030,177 @@ namespace oomtm450PuckMod_CurvedStick {
                 }
 
                 return deformed;
+            }
+        }
+        /// <summary>
+        /// Class that cuts the triangles of a mesh along the length of a blade, to give the mesh more points where it has to bend.
+        /// The shape of the mesh doesn't change : the new points are on the sides of the triangles that are cut.
+        /// </summary>
+        internal class MeshCutter {
+            private readonly GoalieBladeRig _rig;
+            private readonly List<Vector3> _vertices;
+            private readonly List<Vector3> _normals;
+            private readonly List<Vector4> _tangents;
+            private readonly List<Color> _colors;
+            private readonly List<Vector2>[] _uvs = new List<Vector2>[4];
+            private readonly List<float> _lengthPositions = new List<float>();
+            private readonly List<int>[] _triangles;
+
+            internal MeshCutter(Mesh mesh, GoalieBladeRig rig) {
+                _rig = rig;
+                _vertices = new List<Vector3>(mesh.vertices);
+
+                // The data that the mesh doesn't have is left out.
+                _normals = GetList(mesh.normals);
+                _tangents = GetList(mesh.tangents);
+                _colors = GetList(mesh.colors);
+                for (int channel = 0; channel < _uvs.Length; channel++) {
+                    List<Vector2> uvs = new List<Vector2>();
+                    mesh.GetUVs(channel, uvs);
+                    _uvs[channel] = uvs.Count == _vertices.Count ? uvs : null;
+                }
+
+                foreach (Vector3 vertex in _vertices)
+                    _lengthPositions.Add(rig.GetLengthPosition(vertex));
+
+                _triangles = new List<int>[mesh.subMeshCount];
+                for (int subMesh = 0; subMesh < _triangles.Length; subMesh++)
+                    _triangles[subMesh] = new List<int>(mesh.GetTriangles(subMesh));
+            }
+
+            private List<T> GetList<T>(T[] values) {
+                return values != null && values.Length == _vertices.Count ? new List<T>(values) : null;
+            }
+
+            /// <summary>
+            /// Method that cuts all the triangles that go across a position along the length of the blade.
+            /// </summary>
+            /// <param name="cutPosition">Float, position of the cut along the length of the blade.</param>
+            internal void Cut(float cutPosition) {
+                // Points closer than that to the cut are taken as being on it, to not make triangles without a surface.
+                float tolerance = Math.Max(_rig.Length, 0.000001f) * 0.0001f;
+                Dictionary<long, int> cutVertices = new Dictionary<long, int>();
+                List<int> before = new List<int>(4), after = new List<int>(4);
+
+                for (int subMesh = 0; subMesh < _triangles.Length; subMesh++) {
+                    List<int> triangles = _triangles[subMesh];
+                    List<int> newTriangles = new List<int>(triangles.Count);
+
+                    for (int i = 0; i + 2 < triangles.Count; i += 3) {
+                        bool hasBefore = false, hasAfter = false;
+                        for (int corner = 0; corner < 3; corner++) {
+                            int side = GetSide(triangles[i + corner], cutPosition, tolerance);
+                            hasBefore |= side < 0;
+                            hasAfter |= side > 0;
+                        }
+
+                        if (!hasBefore || !hasAfter) {
+                            newTriangles.Add(triangles[i]);
+                            newTriangles.Add(triangles[i + 1]);
+                            newTriangles.Add(triangles[i + 2]);
+                            continue;
+                        }
+
+                        // The triangle is cut in two shapes, one on each side of the cut, that keep the order of its corners.
+                        before.Clear();
+                        after.Clear();
+                        for (int corner = 0; corner < 3; corner++) {
+                            int vertex = triangles[i + corner], nextVertex = triangles[i + (corner + 1) % 3];
+                            int side = GetSide(vertex, cutPosition, tolerance), nextSide = GetSide(nextVertex, cutPosition, tolerance);
+
+                            if (side <= 0)
+                                before.Add(vertex);
+                            if (side >= 0)
+                                after.Add(vertex);
+
+                            if (side * nextSide < 0) {
+                                int cutVertex = GetCutVertex(vertex, nextVertex, cutPosition, cutVertices);
+                                before.Add(cutVertex);
+                                after.Add(cutVertex);
+                            }
+                        }
+
+                        AddTriangles(newTriangles, before);
+                        AddTriangles(newTriangles, after);
+                    }
+
+                    _triangles[subMesh] = newTriangles;
+                }
+            }
+
+            private int GetSide(int vertex, float cutPosition, float tolerance) {
+                float distance = _lengthPositions[vertex] - cutPosition;
+                return distance < -tolerance ? -1 : (distance > tolerance ? 1 : 0);
+            }
+
+            /// <summary>
+            /// Function that returns the point where the side of a triangle is cut, added to the mesh the first time.
+            /// Two triangles that share the side share the point, so the mesh stays closed.
+            /// </summary>
+            private int GetCutVertex(int a, int b, float cutPosition, Dictionary<long, int> cutVertices) {
+                if (a > b)
+                    (a, b) = (b, a);
+
+                long key = ((long)a << 32) | (uint)b;
+                if (cutVertices.TryGetValue(key, out int cutVertex))
+                    return cutVertex;
+
+                float t = (cutPosition - _lengthPositions[a]) / (_lengthPositions[b] - _lengthPositions[a]);
+
+                cutVertex = _vertices.Count;
+                _vertices.Add(Vector3.LerpUnclamped(_vertices[a], _vertices[b], t));
+                _lengthPositions.Add(cutPosition);
+                if (_normals != null)
+                    _normals.Add(Vector3.LerpUnclamped(_normals[a], _normals[b], t).normalized);
+                if (_tangents != null) {
+                    Vector3 tangent = Vector3.LerpUnclamped(_tangents[a], _tangents[b], t).normalized;
+                    _tangents.Add(new Vector4(tangent.x, tangent.y, tangent.z, _tangents[a].w));
+                }
+                if (_colors != null)
+                    _colors.Add(Color.LerpUnclamped(_colors[a], _colors[b], t));
+                foreach (List<Vector2> uvs in _uvs) {
+                    if (uvs != null)
+                        uvs.Add(Vector2.LerpUnclamped(uvs[a], uvs[b], t));
+                }
+
+                cutVertices.Add(key, cutVertex);
+                return cutVertex;
+            }
+
+            private static void AddTriangles(List<int> triangles, List<int> shape) {
+                for (int i = 1; i + 1 < shape.Count; i++) {
+                    triangles.Add(shape[0]);
+                    triangles.Add(shape[i]);
+                    triangles.Add(shape[i + 1]);
+                }
+            }
+
+            /// <summary>
+            /// Function that makes a mesh with the cut triangles.
+            /// </summary>
+            internal Mesh CreateMesh() {
+                Mesh mesh = new Mesh();
+                if (_vertices.Count > 65535)
+                    mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+
+                mesh.SetVertices(_vertices);
+                if (_normals != null)
+                    mesh.SetNormals(_normals);
+                if (_tangents != null)
+                    mesh.SetTangents(_tangents);
+                if (_colors != null)
+                    mesh.SetColors(_colors);
+                for (int channel = 0; channel < _uvs.Length; channel++) {
+                    if (_uvs[channel] != null)
+                        mesh.SetUVs(channel, _uvs[channel]);
+                }
+
+                mesh.subMeshCount = _triangles.Length;
+                for (int subMesh = 0; subMesh < _triangles.Length; subMesh++)
+                    mesh.SetTriangles(_triangles[subMesh], subMesh);
+
+                mesh.RecalculateBounds();
+                return mesh;
             }
         }
     }
