@@ -256,7 +256,7 @@ namespace oomtm450PuckMod_CurvedStick {
                         NetworkCommunication.SendDataToAll(nameof(SetCurvedStick) + "ALLREPLAY", "1", Constants.FROM_SERVER_TO_CLIENT, ServerConfig);
                     }
                     else {
-                        if (++_frameCounter % 20 == 0) { // Check and send sticks update every x frames.
+                        if (++_frameCounter % 8 == 0) { // Check and send sticks update every x frames.
                             _frameCounter = 0;
                             List<ulong> sticksToUpdate = new List<ulong>(_sticksToUpdate);
                             _sticksToUpdate.Clear();
