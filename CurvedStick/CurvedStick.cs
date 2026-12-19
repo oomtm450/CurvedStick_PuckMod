@@ -48,6 +48,12 @@ namespace oomtm450PuckMod_CurvedStick {
         private const string ASK_SERVER_FOR_DATA = Constants.MOD_NAME + "ASKDATA";
 
         /// <summary>
+        /// Const int, number of bytes of text (UTF-8) that fit in a chat message of the game (ChatMessage.Content is a FixedString512Bytes).
+        /// The game cuts the rest without a warning.
+        /// </summary>
+        private const int MAX_CHAT_MESSAGE_BYTES = 509;
+
+        /// <summary>
         /// Array of string, names of the joints of the curve, as used in the chat commands (/heelcurve, /middlecurve, /toecurve, /tipcurve).
         /// </summary>
         private static readonly string[] CURVE_JOINT_NAMES = new string[] { "heel", "middle", "toe", "tip" };
@@ -1375,7 +1381,10 @@ namespace oomtm450PuckMod_CurvedStick {
                 new KeyValuePair<MeshFilter, SkinnedMeshRenderer>(tapeMeshFilter, stickSkinnedMeshRenderer),
             };
             _curvedStickAsset.StartCoroutine(CreateCurvedTapeMesh(tapeMesh, tapeVertices, tapeToStickMesh, stickSkin, rootBoneIndex, GetGoalieSkinnedMeshRig(stickMesh)));
-            return null;
+
+            // A copy that is quick to make (the one of a goalie stick is) is already done : the coroutine ran to its end when it was started.
+            // Returning null here would put back the tape of the game on the stick, right after the copy was given to it.
+            return _curvedTapeMeshes.TryGetValue(tapeMesh, out curvedTapeMesh) && curvedTapeMesh ? curvedTapeMesh : null;
         }
 
         /// <summary>
@@ -2221,7 +2230,53 @@ namespace oomtm450PuckMod_CurvedStick {
                 return;
             }
 
-            chatManager.AddChatMessage(ChatMessage.CreateSystem(message));
+            // The game cuts what doesn't fit in a chat message, so a long message is added as many.
+            foreach (string messagePart in SplitChatMessage(message))
+                chatManager.AddChatMessage(ChatMessage.CreateSystem(messagePart));
+        }
+
+        /// <summary>
+        /// Function that splits a message between its lines in parts that fit in a chat message of the game.
+        /// A line that is too long by itself is left as is, the game cuts it.
+        /// </summary>
+        /// <param name="message">String, message to split.</param>
+        /// <returns>List of string, parts of the message, in order.</returns>
+        internal static List<string> SplitChatMessage(string message) {
+            List<string> messageParts = new List<string>();
+            if (string.IsNullOrEmpty(message) || Encoding.UTF8.GetByteCount(message) <= MAX_CHAT_MESSAGE_BYTES) {
+                messageParts.Add(message);
+                return messageParts;
+            }
+
+            StringBuilder messagePart = new StringBuilder();
+            int messagePartBytes = 0;
+            bool hasLine = false;
+            foreach (string line in message.Split('\n')) {
+                int lineBytes = Encoding.UTF8.GetByteCount(line);
+                if (hasLine && messagePartBytes + 1 + lineBytes > MAX_CHAT_MESSAGE_BYTES) {
+                    messageParts.Add(messagePart.ToString());
+                    messagePart.Clear();
+                    messagePartBytes = 0;
+                    hasLine = false;
+                }
+
+                if (hasLine) {
+                    messagePart.Append('\n');
+                    messagePartBytes++;
+                }
+
+                messagePart.Append(line);
+                messagePartBytes += lineBytes;
+                hasLine = true;
+            }
+
+            // A message that ends with a line break doesn't get a part that is only that line break.
+            if (messagePart.Length != 0)
+                messageParts.Add(messagePart.ToString());
+            else if (messageParts.Count != 0)
+                messageParts[messageParts.Count - 1] += "\n";
+
+            return messageParts;
         }
 
         /// <summary>
