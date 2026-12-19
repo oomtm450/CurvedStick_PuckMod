@@ -758,7 +758,7 @@ namespace oomtm450PuckMod_CurvedStick {
                         if (dataStr != "1")
                             break;
 
-                        Managers.Server.Server_KickPlayer(PlayerRegistry.GetPlayerByClientId(clientId), DisconnectionCode.Kicked,
+                        Managers.Server.Server_KickPlayer(PlayerRegistry.GetPlayerByClientId(clientId), DisconnectionCode.Kicked, // TODO : Remove TEST.
                             $"TEST - {Constants.WORKSHOP_MOD_NAME} mod is out of date or TEST - {Constants.WORKSHOP_MOD_NAME} is enabled. Disable all Curved Stick mods, unsubscribe in the workshop and restart your game to update.", false);
 
                         if (!_sentOutOfDateMessage.TryGetValue(clientId, out DateTime lastCheckTime)) {
