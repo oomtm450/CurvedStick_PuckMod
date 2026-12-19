@@ -62,6 +62,17 @@ namespace oomtm450PuckMod_CurvedStick {
         private const string CURVED_STICK_COLLIDER_MESH_NAME_PREFIX = "curvedStickColliderMesh_";
 
         /// <summary>
+        /// Const int, number of slices the curved blade is cut in along its length for its collision (server-side).
+        /// More slices follow the curve closer, with more colliders per stick.
+        /// </summary>
+        private const int CURVED_STICK_COLLIDER_SLICE_COUNT = 8;
+
+        /// <summary>
+        /// Const int, number of triangles a slice of the curved blade needs to get a collider of its own.
+        /// </summary>
+        private const int CURVED_STICK_COLLIDER_SLICE_MIN_TRIANGLES = 4;
+
+        /// <summary>
         /// Const string, prefix of the name of the skinned blade tape meshes created by the mod (client-side).
         /// Must not start with the prefix of the stick meshes, the tape would be mistaken for the stick.
         /// </summary>
@@ -1791,24 +1802,206 @@ namespace oomtm450PuckMod_CurvedStick {
                 // Set stick mesh values.
                 SetTransformRotationForCurve(skinnedMeshRenderer, handedness, curve);
 
-                Mesh oldColliderMesh = meshCollider.sharedMesh;
-                Mesh colliderMesh = new Mesh {
-                    name = CURVED_STICK_COLLIDER_MESH_NAME_PREFIX + new System.Random().Next(1000000),
-                };
-                skinnedMeshRenderer.BakeMesh(colliderMesh);
-                meshCollider.sharedMesh = colliderMesh;
-
-                // Only destroy a collider mesh this mod baked. The first time a stick is curved, its collider still holds
-                // the mesh of the stick prefab, an asset shared by every stick spawned from that prefab: destroying it
-                // takes the blade collision away from all of them until the server restarts. Another mod can also have put
-                // the mesh of another stick here (MaxPractice did, with the blade mesh of the goalie stick prefab, which left
-                // every goalie blade without collision).
-                if (oldColliderMesh != null && oldColliderMesh != colliderMesh && oldColliderMesh.name.StartsWith(CURVED_STICK_COLLIDER_MESH_NAME_PREFIX))
-                    UnityEngine.GameObject.Destroy(oldColliderMesh);
+                SetCurvedBladeColliders(gameObject, skinnedMeshRenderer, meshCollider);
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(SetCurvedStickMagicServer)}.\n{ex}");
             }
+        }
+
+        /// <summary>
+        /// Function that gives the curved blade its collision. (server-side)
+        /// The stick is a moving rigidbody, so each of its mesh colliders has to be convex : a single collider wraps the whole
+        /// curved blade like a stretched film and fills the hollow of the curve, the puck then hits the blade where there is nothing to see.
+        /// The blade is cut in slices along its length instead, with one convex collider per slice, so the collision follows the curve.
+        /// The colliders are all on the GameObject of the blade collider of the game, to keep its tag, layer and transform.
+        /// </summary>
+        /// <param name="gameObject">GameObject, GameObject containing the blade collider of the game.</param>
+        /// <param name="skinnedMeshRenderer">SkinnedMeshRenderer, curved blade to bake the colliders from.</param>
+        /// <param name="mainCollider">MeshCollider, blade collider of the game.</param>
+        private static void SetCurvedBladeColliders(GameObject gameObject, SkinnedMeshRenderer skinnedMeshRenderer, MeshCollider mainCollider) {
+            Mesh bakedMesh = new Mesh();
+            List<Mesh> sliceMeshes;
+            try {
+                skinnedMeshRenderer.BakeMesh(bakedMesh);
+                sliceMeshes = SliceCurvedBladeMesh(skinnedMeshRenderer, bakedMesh);
+            }
+            catch (Exception ex) {
+                LogErrorOnce($"The curved blade can't be cut in slices, its collision will not follow the hollow of the curve.\n{ex}");
+                sliceMeshes = new List<Mesh>();
+            }
+
+            if (sliceMeshes.Count == 0) {
+                // Fallback on one collider for the whole blade.
+                bakedMesh.name = CURVED_STICK_COLLIDER_MESH_NAME_PREFIX + new System.Random().Next(1000000);
+                sliceMeshes.Add(bakedMesh);
+            }
+            else
+                UnityEngine.Object.Destroy(bakedMesh);
+
+            // The game reads the bounds of its own blade collider to place pucks at the stick : it gets the slice of the middle of the blade.
+            List<MeshCollider> meshColliders = new List<MeshCollider> { mainCollider };
+            foreach (MeshCollider otherCollider in gameObject.GetComponents<MeshCollider>()) {
+                if (otherCollider != mainCollider)
+                    meshColliders.Add(otherCollider);
+            }
+
+            int mainSliceIndex = sliceMeshes.Count / 2;
+            Mesh mainSliceMesh = sliceMeshes[mainSliceIndex];
+            sliceMeshes.RemoveAt(mainSliceIndex);
+            sliceMeshes.Insert(0, mainSliceMesh);
+
+            for (int i = 0; i < sliceMeshes.Count; i++) {
+                MeshCollider meshCollider;
+                if (i < meshColliders.Count)
+                    meshCollider = meshColliders[i];
+                else {
+                    meshCollider = gameObject.AddComponent<MeshCollider>();
+                    meshCollider.convex = true;
+                    meshCollider.isTrigger = mainCollider.isTrigger;
+                    meshCollider.sharedMaterial = mainCollider.sharedMaterial;
+                    meshCollider.contactOffset = mainCollider.contactOffset;
+                    meshCollider.cookingOptions = mainCollider.cookingOptions;
+                    meshCollider.includeLayers = mainCollider.includeLayers;
+                    meshCollider.excludeLayers = mainCollider.excludeLayers;
+                    meshCollider.layerOverridePriority = mainCollider.layerOverridePriority;
+                    meshCollider.providesContacts = mainCollider.providesContacts;
+                }
+
+                Mesh oldColliderMesh = meshCollider.sharedMesh;
+                meshCollider.sharedMesh = sliceMeshes[i];
+                meshCollider.enabled = mainCollider.enabled;
+                DestroyCurvedStickColliderMesh(oldColliderMesh);
+            }
+
+            // Colliders left from a curve that needed more slices.
+            for (int i = sliceMeshes.Count; i < meshColliders.Count; i++) {
+                Mesh oldColliderMesh = meshColliders[i].sharedMesh;
+                meshColliders[i].sharedMesh = null;
+                UnityEngine.Object.Destroy(meshColliders[i]);
+                DestroyCurvedStickColliderMesh(oldColliderMesh);
+            }
+        }
+
+        /// <summary>
+        /// Function that destroys a blade collider mesh, only if it was baked by this mod.
+        /// The first time a stick is curved, its collider still holds the mesh of the stick prefab, an asset shared by every
+        /// stick spawned from that prefab : destroying it takes the blade collision away from all of them until the server restarts.
+        /// Another mod can also have put the mesh of another stick there (MaxPractice did, with the blade mesh of the goalie stick prefab,
+        /// which left every goalie blade without collision).
+        /// </summary>
+        /// <param name="colliderMesh">Mesh, mesh that was in a blade collider.</param>
+        private static void DestroyCurvedStickColliderMesh(Mesh colliderMesh) {
+            if (colliderMesh != null && colliderMesh.name.StartsWith(CURVED_STICK_COLLIDER_MESH_NAME_PREFIX))
+                UnityEngine.Object.Destroy(colliderMesh);
+        }
+
+        /// <summary>
+        /// Function that cuts the mesh of a curved blade in slices along the length of the blade. (server-side)
+        /// The slices are chosen on the blade before it is curved, where its length is a straight line.
+        /// </summary>
+        /// <param name="skinnedMeshRenderer">SkinnedMeshRenderer, curved blade.</param>
+        /// <param name="bakedMesh">Mesh, mesh baked from the curved blade.</param>
+        /// <returns>List of Mesh, one mesh per slice from the heel to the tip, empty if the blade can't be cut.</returns>
+        private static List<Mesh> SliceCurvedBladeMesh(SkinnedMeshRenderer skinnedMeshRenderer, Mesh bakedMesh) {
+            List<Mesh> sliceMeshes = new List<Mesh>();
+
+            Mesh straightMesh = skinnedMeshRenderer.sharedMesh;
+            Vector3[] straightVertices = straightMesh.vertices;
+            Vector3[] curvedVertices = bakedMesh.vertices;
+            int[] triangles = straightMesh.triangles;
+            if (straightVertices.Length == 0 || straightVertices.Length != curvedVertices.Length || triangles.Length < 3)
+                return sliceMeshes;
+
+            // Direction of the length of the straight blade, from the bones where they were when the mesh was skinned.
+            Vector3 lengthDirection = Vector3.zero;
+            Matrix4x4[] bindposes = straightMesh.bindposes;
+            Transform[] bones = skinnedMeshRenderer.bones;
+            int heelIndex = Array.FindIndex(bones, x => x && x.name.StartsWith("Heel"));
+            int tipIndex = Array.FindIndex(bones, x => x && x.name.StartsWith("Tip"));
+            if (heelIndex >= 0 && tipIndex >= 0 && heelIndex < bindposes.Length && tipIndex < bindposes.Length) {
+                lengthDirection = bindposes[tipIndex].inverse.MultiplyPoint3x4(Vector3.zero)
+                    - bindposes[heelIndex].inverse.MultiplyPoint3x4(Vector3.zero);
+            }
+
+            if (lengthDirection.sqrMagnitude < 0.000001f) {
+                // Bones not found : the length of the blade is its longest side.
+                Vector3 size = straightMesh.bounds.size;
+                if (size.x >= size.y && size.x >= size.z)
+                    lengthDirection = Vector3.right;
+                else if (size.y >= size.z)
+                    lengthDirection = Vector3.up;
+                else
+                    lengthDirection = Vector3.forward;
+            }
+            lengthDirection.Normalize();
+
+            float min = float.MaxValue, max = float.MinValue;
+            foreach (Vector3 vertex in straightVertices) {
+                float position = Vector3.Dot(vertex, lengthDirection);
+                min = Math.Min(min, position);
+                max = Math.Max(max, position);
+            }
+
+            float length = max - min;
+            if (length <= 0f)
+                return sliceMeshes;
+
+            // Each triangle goes in the slice its center is in. A triangle brings its three corners with it,
+            // so the slices overlap a little and leave no gap between them.
+            List<int>[] slicesTriangles = new List<int>[CURVED_STICK_COLLIDER_SLICE_COUNT];
+            for (int i = 0; i < slicesTriangles.Length; i++)
+                slicesTriangles[i] = new List<int>();
+
+            for (int i = 0; i + 2 < triangles.Length; i += 3) {
+                Vector3 center = (straightVertices[triangles[i]] + straightVertices[triangles[i + 1]] + straightVertices[triangles[i + 2]]) / 3f;
+                int slice = (int)((Vector3.Dot(center, lengthDirection) - min) / length * CURVED_STICK_COLLIDER_SLICE_COUNT);
+                slice = Math.Max(0, Math.Min(CURVED_STICK_COLLIDER_SLICE_COUNT - 1, slice));
+                slicesTriangles[slice].AddRange(new int[] { triangles[i], triangles[i + 1], triangles[i + 2] });
+            }
+
+            // A slice without enough triangles to have a volume is joined to the next one (the last one to the previous one).
+            List<List<int>> keptSlices = new List<List<int>>();
+            List<int> pendingTriangles = new List<int>();
+            foreach (List<int> sliceTriangles in slicesTriangles) {
+                pendingTriangles.AddRange(sliceTriangles);
+                if (pendingTriangles.Count >= CURVED_STICK_COLLIDER_SLICE_MIN_TRIANGLES * 3) {
+                    keptSlices.Add(pendingTriangles);
+                    pendingTriangles = new List<int>();
+                }
+            }
+
+            if (pendingTriangles.Count != 0) {
+                if (keptSlices.Count == 0)
+                    return sliceMeshes; // One slice for the whole blade : nothing to gain over the baked mesh.
+
+                keptSlices[keptSlices.Count - 1].AddRange(pendingTriangles);
+            }
+
+            foreach (List<int> sliceTriangles in keptSlices) {
+                Dictionary<int, int> newIndexes = new Dictionary<int, int>();
+                List<Vector3> sliceVertices = new List<Vector3>();
+                int[] newTriangles = new int[sliceTriangles.Count];
+                for (int i = 0; i < sliceTriangles.Count; i++) {
+                    if (!newIndexes.TryGetValue(sliceTriangles[i], out int newIndex)) {
+                        newIndex = sliceVertices.Count;
+                        newIndexes.Add(sliceTriangles[i], newIndex);
+                        sliceVertices.Add(curvedVertices[sliceTriangles[i]]);
+                    }
+
+                    newTriangles[i] = newIndex;
+                }
+
+                Mesh sliceMesh = new Mesh {
+                    name = CURVED_STICK_COLLIDER_MESH_NAME_PREFIX + new System.Random().Next(1000000),
+                };
+                sliceMesh.SetVertices(sliceVertices);
+                sliceMesh.triangles = newTriangles;
+                sliceMesh.RecalculateBounds();
+                sliceMeshes.Add(sliceMesh);
+            }
+
+            return sliceMeshes;
         }
 
         private static void SetTransformRotationForCurve(SkinnedMeshRenderer skinnedMeshRenderer, string handedness, Configs.ClientConfig curve) {
