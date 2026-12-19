@@ -330,7 +330,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
                     // The colliders are made once for all the sticks that have the same blade, curve and handedness.
                     GoalieBladeCollider bladeCollider = goalieBladeCollider;
-                    string key = $"goalie|{bladeCollider.BladeKey}|{handedness}|{curve.HeelCurve}|{curve.MiddleCurve}|{curve.ToeCurve}";
+                    string key = $"goalie|{bladeCollider.BladeKey}|{handedness}|{curve.HeelCurve}|{curve.MiddleCurve}|{curve.ToeCurve}|{CURVED_STICK_COLLIDER_SLICE_COUNT}";
                     if (!SetBladeColliderMeshes(bladeGameObject, mainCollider, key, () => CreateGoalieBladeSliceMeshes(bladeCollider, curve, handedness)))
                         LogErrorOnce("The blade collider of the goalie stick can't be cut in slices, the curve can't be applied to the collisions.");
                 }
@@ -377,6 +377,7 @@ namespace oomtm450PuckMod_CurvedStick {
         /// <returns>List of Mesh, one mesh per slice from the heel to the toe, empty if the blade can't be cut.</returns>
         private static List<Mesh> CreateGoalieBladeSliceMeshes(GoalieBladeCollider goalieBladeCollider, Configs.ClientConfig curve, string handedness) {
             List<Mesh> sliceMeshes = new List<Mesh>();
+            int sliceCount = CURVED_STICK_COLLIDER_SLICE_COUNT;
 
             GoalieBladeRig rig = goalieBladeCollider.Rig;
             Vector3[] vertices = goalieBladeCollider.Vertices;
@@ -400,13 +401,13 @@ namespace oomtm450PuckMod_CurvedStick {
             float[] weights = new float[GOALIE_BONE_NAMES.Length];
 
             // Outline of the blade at every cut between two slices.
-            List<Vector3>[] cutPoints = new List<Vector3>[CURVED_STICK_COLLIDER_SLICE_COUNT + 1];
+            List<Vector3>[] cutPoints = new List<Vector3>[sliceCount + 1];
             for (int cut = 0; cut < cutPoints.Length; cut++) {
                 cutPoints[cut] = new List<Vector3>();
-                if (cut == 0 || cut == CURVED_STICK_COLLIDER_SLICE_COUNT)
+                if (cut == 0 || cut == sliceCount)
                     continue; // Ends of the blade.
 
-                float cutPosition = min + (max - min) * cut / CURVED_STICK_COLLIDER_SLICE_COUNT;
+                float cutPosition = min + (max - min) * cut / sliceCount;
                 for (int i = 0; i + 2 < triangles.Length; i += 3) {
                     for (int edge = 0; edge < 3; edge++) {
                         int a = triangles[i + edge], b = triangles[i + (edge + 1) % 3];
@@ -422,9 +423,9 @@ namespace oomtm450PuckMod_CurvedStick {
             List<List<Vector3>> slices = new List<List<Vector3>>();
             List<Vector3> pendingPoints = new List<Vector3>();
             bool pendingHasVolume = false;
-            for (int slice = 0; slice < CURVED_STICK_COLLIDER_SLICE_COUNT; slice++) {
-                float sliceMin = min + (max - min) * slice / CURVED_STICK_COLLIDER_SLICE_COUNT;
-                float sliceMax = min + (max - min) * (slice + 1) / CURVED_STICK_COLLIDER_SLICE_COUNT;
+            for (int slice = 0; slice < sliceCount; slice++) {
+                float sliceMin = min + (max - min) * slice / sliceCount;
+                float sliceMax = min + (max - min) * (slice + 1) / sliceCount;
 
                 List<Vector3> slicePoints = new List<Vector3>(cutPoints[slice]);
                 slicePoints.AddRange(cutPoints[slice + 1]);

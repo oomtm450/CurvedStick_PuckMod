@@ -82,10 +82,11 @@ namespace oomtm450PuckMod_CurvedStick {
         private const string CURVED_STICK_COLLIDER_MESH_NAME_PREFIX = "curvedStickColliderMesh_";
 
         /// <summary>
-        /// Const int, number of slices the curved blade is cut in along its length for its collision (server-side).
+        /// Int, number of slices the curved blade is cut in along its length for its collision (server-side), set in the server config.
         /// More slices follow the curve closer, with more colliders per stick.
         /// </summary>
-        private const int CURVED_STICK_COLLIDER_SLICE_COUNT = 8;
+        private static int CURVED_STICK_COLLIDER_SLICE_COUNT => Math.Max(Configs.ServerConfig.BLADE_COLLIDER_SLICES_MIN,
+            Math.Min(Configs.ServerConfig.BLADE_COLLIDER_SLICES_MAX, ServerConfig.BladeColliderSlices));
 
         /// <summary>
         /// Const int, number of triangles a slice of the curved blade needs to get a collider of its own.
@@ -912,7 +913,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     return;
 
                 // The stick keeps the center of mass and the inertia it has with the colliders of the game. (server-side)
-                StickMassProperties massProperties = ServerFunc.IsDedicatedServer() ? GetStickMassProperties(stickMesh) : null;
+                StickMassProperties massProperties = ServerFunc.IsDedicatedServer() && ServerConfig.KeepGameStickMass ? GetStickMassProperties(stickMesh) : null;
 
                 string handednessStr;
                 if (handedness == PlayerHandedness.Right)
@@ -1813,7 +1814,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
                 // The blade is the same for every stick that has the same curve, handedness and blade length : its colliders are made once.
                 int bladeLength = Math.Max(Configs.ClientConfig.BLADE_LENGTH_MIN, Math.Min(Configs.ClientConfig.BLADE_LENGTH_MAX, curve.BladeLength));
-                string key = $"skater|{prefabSkinnedMeshRenderer.sharedMesh.GetHashCode()}|{handedness}|{curve.HeelCurve}|{curve.MiddleCurve}|{curve.ToeCurve}|{curve.TipCurve}|{bladeLength}|{GetBladeColliderTransformKey(gameObject.transform, null)}";
+                string key = $"skater|{prefabSkinnedMeshRenderer.sharedMesh.GetHashCode()}|{handedness}|{curve.HeelCurve}|{curve.MiddleCurve}|{curve.ToeCurve}|{curve.TipCurve}|{bladeLength}|{CURVED_STICK_COLLIDER_SLICE_COUNT}|{GetBladeColliderTransformKey(gameObject.transform, null)}";
                 SetBladeColliderMeshes(gameObject, meshCollider, key, () => CreateCurvedBladeColliderMeshes(skinnedMeshRenderer));
             }
             catch (Exception ex) {

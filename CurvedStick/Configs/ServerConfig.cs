@@ -12,6 +12,9 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
         /// Const string, name used when sending the config data to the client.
         /// </summary>
         public const string CONFIG_DATA_NAME = Constants.MOD_NAME + "_serverconfig.json";
+
+        public const int BLADE_COLLIDER_SLICES_MIN = 1;
+        public const int BLADE_COLLIDER_SLICES_MAX = 8;
         #endregion
 
         #region Properties
@@ -19,6 +22,18 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
         /// Bool, true if the info logs must be printed.
         /// </summary>
         public bool LogInfo { get; set; } = true;
+
+        /// <summary>
+        /// Int, number of colliders the blade of a curved stick is cut in along its length, from 1 to 8.
+        /// More colliders follow the hollow of the curve closer. 1 wraps the whole blade in a single collider, like the stick of the game.
+        /// </summary>
+        public int BladeColliderSlices { get; set; } = BLADE_COLLIDER_SLICES_MAX;
+
+        /// <summary>
+        /// Bool, true if a stick keeps the center of mass and the inertia it has with the colliders of the game,
+        /// false to let Unity work them out again from the colliders of the curved blade.
+        /// </summary>
+        public bool KeepGameStickMass { get; set; } = true;
         #endregion
 
         #region Methods/Functions

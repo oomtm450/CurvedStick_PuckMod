@@ -1,3 +1,4 @@
+using oomtm450PuckMod_CurvedStick.SystemFunc;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -183,6 +184,14 @@ namespace oomtm450PuckMod_CurvedStick {
                 massProperties.CenterOfMass = rigidbody.centerOfMass;
                 massProperties.InertiaTensor = rigidbody.inertiaTensor;
                 massProperties.InertiaTensorRotation = rigidbody.inertiaTensorRotation;
+
+                // Written once per kind of stick in the logs of the server, to know what the game gives its sticks.
+                string log = $"Mass of the stick {rigidbody.name} with the colliders of the game : mass {rigidbody.mass}, center of mass {massProperties.CenterOfMass.ToString("F4")}, inertia {massProperties.InertiaTensor.ToString("F6")}, worked out by Unity from the colliders : center of mass {rigidbody.automaticCenterOfMass}, inertia {rigidbody.automaticInertiaTensor}.";
+                bool logged;
+                lock (_loggedErrors)
+                    logged = !_loggedErrors.Add(log);
+                if (!logged)
+                    Logging.Log(log, ServerConfig, true);
             }
 
             return massProperties;
