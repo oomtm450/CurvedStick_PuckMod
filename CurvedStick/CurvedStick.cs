@@ -20,7 +20,7 @@ namespace oomtm450PuckMod_CurvedStick {
         /// <summary>
         /// Const string, version of the mod.
         /// </summary>
-        private const string MOD_VERSION = "0.5.0DEV";
+        private const string MOD_VERSION = "0.5.0DEV2";
 
         /// <summary>
         /// List of string, last released versions of the mod.
@@ -43,6 +43,7 @@ namespace oomtm450PuckMod_CurvedStick {
             "0.4.2",
             "0.4.2a",
             "0.4.2b",
+            "0.5.0DEV",
         });
 
         private const string ASK_SERVER_FOR_DATA = Constants.MOD_NAME + "ASKDATA";
