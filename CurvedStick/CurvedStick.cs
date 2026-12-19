@@ -1260,7 +1260,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     AddCreatedGameObject(curvedStickGameObject);
 
                     skinnedMeshRenderer = curvedStickGameObject.AddComponent<SkinnedMeshRenderer>();
-                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer.sharedMesh);
+                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer);
                     skinnedMeshRenderer.shadowCastingMode = originalMeshRenderer.shadowCastingMode;
                     skinnedMeshRenderer.receiveShadows = originalMeshRenderer.receiveShadows;
                     skinnedMeshRenderer.lightProbeUsage = originalMeshRenderer.lightProbeUsage;
@@ -1320,6 +1320,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     skinnedMeshRenderer.rootBone = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Base"));
 
                     skinnedMeshRenderer.rootBone.SetParent(curvedStickGameObject.transform, false);
+                    SetBonesOnBindPoses(skinnedMeshRenderer);
                 }
 
                 skinnedMeshRenderer.sharedMaterials = originalMeshRenderer.sharedMaterials;
@@ -1444,6 +1445,9 @@ namespace oomtm450PuckMod_CurvedStick {
             Matrix4x4 stickMeshToWorld = bones[rootBoneIndex].localToWorldMatrix * stickSkin.Bindposes[rootBoneIndex];
             Matrix4x4 tapeToStickMesh = stickMeshToWorld.inverse * tapeMeshFilter.transform.localToWorldMatrix;
 
+            // The tape was wound around the blade of the game : it is stretched like the blade of the curved stick was.
+            LengthenBladeTape(tapeVertices, tapeToStickMesh, stickMesh);
+
             // The copy is made over a few frames, to not freeze the game when a new tape is seen. The tape of the game is shown until it is ready.
             _pendingTapeMeshes[tapeMesh] = new List<KeyValuePair<MeshFilter, SkinnedMeshRenderer>> {
                 new KeyValuePair<MeshFilter, SkinnedMeshRenderer>(tapeMeshFilter, stickSkinnedMeshRenderer),
@@ -1477,7 +1481,7 @@ namespace oomtm450PuckMod_CurvedStick {
                 }
             }
 
-            FinishCurvedTapeMesh(tapeMesh, nextVertex >= 0 ? tapeBoneWeights : null, tapeToStickMesh, stickSkin);
+            FinishCurvedTapeMesh(tapeMesh, nextVertex >= 0 ? tapeBoneWeights : null, tapeVertices, tapeToStickMesh, stickSkin);
         }
 
         /// <summary>
@@ -1517,9 +1521,10 @@ namespace oomtm450PuckMod_CurvedStick {
         /// </summary>
         /// <param name="tapeMesh">Mesh, blade tape mesh wound by the game.</param>
         /// <param name="tapeBoneWeights">Array of BoneWeight, bone weights of the vertices of the tape mesh, or null if they could not be set.</param>
+        /// <param name="tapeVertices">Array of Vector3, vertices of the tape mesh, stretched like the blade of the curved stick.</param>
         /// <param name="tapeToStickMesh">Matrix4x4, matrix from the space of the tape mesh to the space of the curved stick mesh.</param>
         /// <param name="stickSkin">StickSkin, skinning data of the curved stick mesh.</param>
-        private static void FinishCurvedTapeMesh(Mesh tapeMesh, BoneWeight[] tapeBoneWeights, Matrix4x4 tapeToStickMesh, StickSkin stickSkin) {
+        private static void FinishCurvedTapeMesh(Mesh tapeMesh, BoneWeight[] tapeBoneWeights, Vector3[] tapeVertices, Matrix4x4 tapeToStickMesh, StickSkin stickSkin) {
             try {
                 _pendingTapeMeshes.TryGetValue(tapeMesh, out List<KeyValuePair<MeshFilter, SkinnedMeshRenderer>> waitingSticks);
                 _pendingTapeMeshes.Remove(tapeMesh);
@@ -1534,6 +1539,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
                 Mesh curvedTapeMesh = UnityEngine.Object.Instantiate(tapeMesh);
                 curvedTapeMesh.name = CURVED_STICK_TAPE_MESH_NAME_PREFIX + new System.Random().Next(1000000);
+                curvedTapeMesh.vertices = tapeVertices;
                 curvedTapeMesh.boneWeights = tapeBoneWeights;
                 curvedTapeMesh.bindposes = tapeBindposes;
                 _curvedTapeMeshes[tapeMesh] = curvedTapeMesh;
@@ -1577,13 +1583,16 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         /// <summary>
-        /// Function that returns the copy of a mesh of the assets of the mod that is shared by all the sticks curved by the mod.
+        /// Function that returns the copy of a mesh of the assets of the mod that is shared by all the sticks curved by the mod,
+        /// with its blade made longer.
         /// </summary>
-        /// <param name="sourceMesh">Mesh, mesh of the assets of the mod.</param>
+        /// <param name="prefabSkinnedMeshRenderer">SkinnedMeshRenderer, renderer of the assets of the mod.</param>
         /// <returns>Mesh, copy of the mesh.</returns>
-        private static Mesh GetSharedMesh(Mesh sourceMesh) {
+        private static Mesh GetSharedMesh(SkinnedMeshRenderer prefabSkinnedMeshRenderer) {
+            Mesh sourceMesh = prefabSkinnedMeshRenderer.sharedMesh;
             if (!_sharedMeshes.TryGetValue(sourceMesh, out Mesh sharedMesh) || !sharedMesh) {
                 sharedMesh = DuplicateMesh(sourceMesh);
+                LengthenBlade(sharedMesh, prefabSkinnedMeshRenderer);
                 _sharedMeshes[sourceMesh] = sharedMesh;
             }
 
@@ -1753,7 +1762,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     skinnedMeshRenderer = gameObject.AddComponent<SkinnedMeshRenderer>();
                     if (skinnedMeshRenderer.sharedMesh != null)
                         UnityEngine.GameObject.Destroy(skinnedMeshRenderer.sharedMesh);
-                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer.sharedMesh);
+                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer);
                     skinnedMeshRenderer.updateWhenOffscreen = true;
 
                     // Create a dictionary of the target skeleton's bones for efficient lookup
@@ -1800,6 +1809,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     skinnedMeshRenderer.rootBone = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Base"));
 
                     skinnedMeshRenderer.rootBone.SetParent(gameObject.transform, false);
+                    SetBonesOnBindPoses(skinnedMeshRenderer);
 
                     // Remove old prefab gameObjects.
                     Transform baseClone = gameObject.transform.GetChild(0);
@@ -2256,6 +2266,7 @@ namespace oomtm450PuckMod_CurvedStick {
                         UnityEngine.Object.Destroy(sharedMesh);
                 }
                 _sharedMeshes.Clear();
+                _bladeLengthenings.Clear();
                 _stickSkins.Clear();
                 _pendingTapeMeshes.Clear();
                 ClearGoalieStickData();
