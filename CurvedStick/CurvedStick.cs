@@ -341,7 +341,7 @@ namespace oomtm450PuckMod_CurvedStick {
                         content = content.ToLowerInvariant();
 
                         bool changeCurve = false;
-                        if (content.StartsWith(@"/curve") || content.StartsWith(@"/resetcurve")) {
+                        if (content.StartsWith(@"/curve") || content.StartsWith(@"/resetcurve") && !content.StartsWith(@"/curvehelp")) {
                             if (content.StartsWith(@"/resetcurve"))
                                 content += "0 0 0 0";
 
