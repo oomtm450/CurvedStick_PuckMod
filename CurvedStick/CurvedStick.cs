@@ -15,7 +15,7 @@ namespace oomtm450PuckMod_CurvedStick {
     /// <summary>
     /// Class containing the main code for the CurvedStick patch.
     /// </summary>
-    public class CurvedStick : IPuckPlugin {
+    public partial class CurvedStick : IPuckPlugin {
         #region Constants
         /// <summary>
         /// Const string, version of the mod.
@@ -47,7 +47,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
         private const string ASK_SERVER_FOR_DATA = Constants.MOD_NAME + "ASKDATA";
 
-        private static string HELP_MESSAGE { get; } = $"Curve stick commands:\n<b>/curve</b> - Adjust all curve values heel, middle, toe and tip ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX} {Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX} {Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX} {Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n<b>/resetcurve</b> - Reset all curve values\n<b>/heelcurve</b> - Adjust the curve on the heel ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX})\n<b>/middlecurve</b> - Adjust the curve on the middle ({Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX})\n<b>/toecurve</b> - Adjust the curve on the toe ({Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX})\n<b>/tipcurve</b> - Adjust the curve on the tip ({Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n";
+        private static string HELP_MESSAGE { get; } = $"Curve stick commands:\n<b>/curve</b> - Adjust all curve values heel, middle, toe and tip ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX} {Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX} {Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX} {Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n<b>/resetcurve</b> - Reset all curve values\n<b>/heelcurve</b> - Adjust the curve on the heel ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX})\n<b>/middlecurve</b> - Adjust the curve on the middle ({Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX})\n<b>/toecurve</b> - Adjust the curve on the toe ({Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX})\n<b>/tipcurve</b> - Adjust the curve on the tip ({Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\nThe whole curve can't be deeper than the NHL limit (3/4 inch), the values are lowered together when it is.\nGoalie sticks use the heel, middle and toe curves, with a lower limit and no tip curve.\n";
 
         private const ulong REPLAY_PLAYER_OFFSET = 1337UL;
 
@@ -159,9 +159,9 @@ namespace oomtm450PuckMod_CurvedStick {
         private static readonly Dictionary<Mesh, Mesh> _sharedMeshes = new Dictionary<Mesh, Mesh>();
 
         /// <summary>
-        /// StickSkin, skinning data of the curved stick mesh, used to skin the blade tapes.
+        /// Dictionary of Mesh and StickSkin, skinning data of the curved stick meshes (skater and goalie), used to skin the blade tapes.
         /// </summary>
-        private static StickSkin _stickSkin = null;
+        private static readonly Dictionary<Mesh, StickSkin> _stickSkins = new Dictionary<Mesh, StickSkin>();
 
         /// <summary>
         /// Dictionary of Mesh and list of MeshFilter and SkinnedMeshRenderer, blade tape meshes wound by the game (key) that are being copied,
@@ -931,7 +931,7 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         private static void SetCurvedStick(Player player, Configs.ClientConfig curve) {
-            if (!player || player.Role != PlayerRole.Attacker)
+            if (!player)
                 return;
 
             SetCurvedStick(player, curve, player.Handedness);
@@ -939,7 +939,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
         private static void SetCurvedStick(Player player, Configs.ClientConfig curve, PlayerHandedness handedness) {
             try {
-                if (!player || player.Role != PlayerRole.Attacker)
+                if (!player)
                     return;
 
                 if (_curvedStickAsset == null) {
@@ -957,7 +957,7 @@ namespace oomtm450PuckMod_CurvedStick {
                 }
 
                 // Find parent stickMesh object.
-                GameObject stickMesh = GetStickMeshGameObject(player);
+                GameObject stickMesh = GetStickMeshGameObject(player, out bool isGoalieStick);
                 if (!stickMesh)
                     return;
 
@@ -966,6 +966,11 @@ namespace oomtm450PuckMod_CurvedStick {
                     handednessStr = CurvedStickAsset.RIGHT;
                 else
                     handednessStr = CurvedStickAsset.LEFT;
+
+                if (isGoalieStick) {
+                    SetCurvedGoalieStick(player, stickMesh, curve, handednessStr);
+                    return;
+                }
 
                 if (!ServerFunc.IsDedicatedServer()) {
                     SkinnedMeshRenderer prefabSkinnedMeshRendererStick = _curvedStickAsset.Meshes[CurvedStickAsset.STICK].transform.GetComponentInChildren<SkinnedMeshRenderer>();
@@ -998,16 +1003,21 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Function that finds the stick mesh GameObject (parent of the meshes and colliders) of the stick of a player.
         /// </summary>
         /// <param name="player">Player, player to find the stick mesh for.</param>
+        /// <param name="isGoalieStick">Bool, true if the stick is a goalie stick. The curved assets of the mod are made for the attacker stick,
+        /// so a goalie stick is curved another way (see SetCurvedGoalieStick).</param>
         /// <returns>GameObject, stick mesh GameObject or null if the player has no stick.</returns>
-        private static GameObject GetStickMeshGameObject(Player player) {
+        private static GameObject GetStickMeshGameObject(Player player, out bool isGoalieStick) {
+            isGoalieStick = false;
+
             Transform stickMeshTransform = FindChildByPath(player.gameObject.transform, "Stick (Attacker)(Clone)", "Rotation Container", "Stick Mesh (Attacker)");
             if (stickMeshTransform)
                 return stickMeshTransform.gameObject;
 
-            // Fallback on the references kept by the game if the objects are not named as expected.
-            // Never on a goalie stick: the curve is made for the attacker blade, and its colliders must stay as they are.
-            if (player.Stick && player.Stick.StickMesh && !IsGoalieStick(player, player.Stick))
+            // The references kept by the game are used for the goalie stick, and for the attacker stick if its objects are not named as expected.
+            if (player.Stick && player.Stick.StickMesh) {
+                isGoalieStick = IsGoalieStick(player, player.Stick);
                 return player.Stick.StickMesh.gameObject;
+            }
 
             return null;
         }
@@ -1251,7 +1261,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     AddCreatedGameObject(curvedStickGameObject);
 
                     skinnedMeshRenderer = curvedStickGameObject.AddComponent<SkinnedMeshRenderer>();
-                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer.sharedMesh);
+                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer);
                     skinnedMeshRenderer.shadowCastingMode = originalMeshRenderer.shadowCastingMode;
                     skinnedMeshRenderer.receiveShadows = originalMeshRenderer.receiveShadows;
                     skinnedMeshRenderer.lightProbeUsage = originalMeshRenderer.lightProbeUsage;
@@ -1311,6 +1321,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     skinnedMeshRenderer.rootBone = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Base"));
 
                     skinnedMeshRenderer.rootBone.SetParent(curvedStickGameObject.transform, false);
+                    SetBonesOnBindPoses(skinnedMeshRenderer);
                 }
 
                 skinnedMeshRenderer.sharedMaterials = originalMeshRenderer.sharedMaterials;
@@ -1435,6 +1446,9 @@ namespace oomtm450PuckMod_CurvedStick {
             Matrix4x4 stickMeshToWorld = bones[rootBoneIndex].localToWorldMatrix * stickSkin.Bindposes[rootBoneIndex];
             Matrix4x4 tapeToStickMesh = stickMeshToWorld.inverse * tapeMeshFilter.transform.localToWorldMatrix;
 
+            // The tape was wound around the blade of the game : it is stretched like the blade of the curved stick was.
+            LengthenBladeTape(tapeVertices, tapeToStickMesh, stickMesh);
+
             // The copy is made over a few frames, to not freeze the game when a new tape is seen. The tape of the game is shown until it is ready.
             _pendingTapeMeshes[tapeMesh] = new List<KeyValuePair<MeshFilter, SkinnedMeshRenderer>> {
                 new KeyValuePair<MeshFilter, SkinnedMeshRenderer>(tapeMeshFilter, stickSkinnedMeshRenderer),
@@ -1468,7 +1482,7 @@ namespace oomtm450PuckMod_CurvedStick {
                 }
             }
 
-            FinishCurvedTapeMesh(tapeMesh, nextVertex >= 0 ? tapeBoneWeights : null, tapeToStickMesh, stickSkin);
+            FinishCurvedTapeMesh(tapeMesh, nextVertex >= 0 ? tapeBoneWeights : null, tapeVertices, tapeToStickMesh, stickSkin);
         }
 
         /// <summary>
@@ -1508,9 +1522,10 @@ namespace oomtm450PuckMod_CurvedStick {
         /// </summary>
         /// <param name="tapeMesh">Mesh, blade tape mesh wound by the game.</param>
         /// <param name="tapeBoneWeights">Array of BoneWeight, bone weights of the vertices of the tape mesh, or null if they could not be set.</param>
+        /// <param name="tapeVertices">Array of Vector3, vertices of the tape mesh, stretched like the blade of the curved stick.</param>
         /// <param name="tapeToStickMesh">Matrix4x4, matrix from the space of the tape mesh to the space of the curved stick mesh.</param>
         /// <param name="stickSkin">StickSkin, skinning data of the curved stick mesh.</param>
-        private static void FinishCurvedTapeMesh(Mesh tapeMesh, BoneWeight[] tapeBoneWeights, Matrix4x4 tapeToStickMesh, StickSkin stickSkin) {
+        private static void FinishCurvedTapeMesh(Mesh tapeMesh, BoneWeight[] tapeBoneWeights, Vector3[] tapeVertices, Matrix4x4 tapeToStickMesh, StickSkin stickSkin) {
             try {
                 _pendingTapeMeshes.TryGetValue(tapeMesh, out List<KeyValuePair<MeshFilter, SkinnedMeshRenderer>> waitingSticks);
                 _pendingTapeMeshes.Remove(tapeMesh);
@@ -1525,6 +1540,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
                 Mesh curvedTapeMesh = UnityEngine.Object.Instantiate(tapeMesh);
                 curvedTapeMesh.name = CURVED_STICK_TAPE_MESH_NAME_PREFIX + new System.Random().Next(1000000);
+                curvedTapeMesh.vertices = tapeVertices;
                 curvedTapeMesh.boneWeights = tapeBoneWeights;
                 curvedTapeMesh.bindposes = tapeBindposes;
                 _curvedTapeMeshes[tapeMesh] = curvedTapeMesh;
@@ -1549,8 +1565,12 @@ namespace oomtm450PuckMod_CurvedStick {
         /// <param name="stickMesh">Mesh, mesh of the curved stick.</param>
         /// <returns>StickSkin, skinning data of the mesh or null if the mesh has no usable bone weights.</returns>
         private static StickSkin GetStickSkin(Mesh stickMesh) {
-            if (_stickSkin != null && _stickSkin.Mesh == stickMesh)
-                return _stickSkin;
+            if (_stickSkins.TryGetValue(stickMesh, out StickSkin stickSkin))
+                return stickSkin;
+
+            // Remove the skinning data of the meshes that were destroyed.
+            foreach (Mesh destroyedMesh in _stickSkins.Keys.Where(x => !x).ToList())
+                _stickSkins.Remove(destroyedMesh);
 
             Vector3[] vertices = stickMesh.vertices;
             BoneWeight[] boneWeights = stickMesh.boneWeights;
@@ -1558,18 +1578,22 @@ namespace oomtm450PuckMod_CurvedStick {
             if (boneWeights.Length != vertices.Length || triangles.Length < 3)
                 return null;
 
-            _stickSkin = new StickSkin(stickMesh, vertices, boneWeights, triangles, stickMesh.bindposes);
-            return _stickSkin;
+            stickSkin = new StickSkin(stickMesh, vertices, boneWeights, triangles, stickMesh.bindposes);
+            _stickSkins[stickMesh] = stickSkin;
+            return stickSkin;
         }
 
         /// <summary>
-        /// Function that returns the copy of a mesh of the assets of the mod that is shared by all the sticks curved by the mod.
+        /// Function that returns the copy of a mesh of the assets of the mod that is shared by all the sticks curved by the mod,
+        /// with its blade made longer.
         /// </summary>
-        /// <param name="sourceMesh">Mesh, mesh of the assets of the mod.</param>
+        /// <param name="prefabSkinnedMeshRenderer">SkinnedMeshRenderer, renderer of the assets of the mod.</param>
         /// <returns>Mesh, copy of the mesh.</returns>
-        private static Mesh GetSharedMesh(Mesh sourceMesh) {
+        private static Mesh GetSharedMesh(SkinnedMeshRenderer prefabSkinnedMeshRenderer) {
+            Mesh sourceMesh = prefabSkinnedMeshRenderer.sharedMesh;
             if (!_sharedMeshes.TryGetValue(sourceMesh, out Mesh sharedMesh) || !sharedMesh) {
                 sharedMesh = DuplicateMesh(sourceMesh);
+                LengthenBlade(sharedMesh, prefabSkinnedMeshRenderer);
                 _sharedMeshes[sourceMesh] = sharedMesh;
             }
 
@@ -1739,7 +1763,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     skinnedMeshRenderer = gameObject.AddComponent<SkinnedMeshRenderer>();
                     if (skinnedMeshRenderer.sharedMesh != null)
                         UnityEngine.GameObject.Destroy(skinnedMeshRenderer.sharedMesh);
-                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer.sharedMesh);
+                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer);
                     skinnedMeshRenderer.updateWhenOffscreen = true;
 
                     // Create a dictionary of the target skeleton's bones for efficient lookup
@@ -1786,6 +1810,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     skinnedMeshRenderer.rootBone = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Base"));
 
                     skinnedMeshRenderer.rootBone.SetParent(gameObject.transform, false);
+                    SetBonesOnBindPoses(skinnedMeshRenderer);
 
                     // Remove old prefab gameObjects.
                     Transform baseClone = gameObject.transform.GetChild(0);
@@ -1840,6 +1865,17 @@ namespace oomtm450PuckMod_CurvedStick {
             else
                 UnityEngine.Object.Destroy(bakedMesh);
 
+            SetBladeColliderMeshes(gameObject, mainCollider, sliceMeshes);
+        }
+
+        /// <summary>
+        /// Method that gives the slices of a curved blade to the colliders of the blade, one convex collider per slice. (server-side)
+        /// Colliders are added or removed to match the number of slices.
+        /// </summary>
+        /// <param name="gameObject">GameObject, GameObject containing the blade collider of the game.</param>
+        /// <param name="mainCollider">MeshCollider, blade collider of the game.</param>
+        /// <param name="sliceMeshes">List of Mesh, one mesh per slice from the heel to the tip. Not empty.</param>
+        private static void SetBladeColliderMeshes(GameObject gameObject, MeshCollider mainCollider, List<Mesh> sliceMeshes) {
             // The game reads the bounds of its own blade collider to place pucks at the stick : it gets the slice of the middle of the blade.
             List<MeshCollider> meshColliders = new List<MeshCollider> { mainCollider };
             foreach (MeshCollider otherCollider in gameObject.GetComponents<MeshCollider>()) {
@@ -2064,6 +2100,10 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         private static void SendNewCurvedStickValues() {
+            if (ClientConfig.CheckCurveValues()) {
+                AddClientChatMessage($"The curve was lowered to {FormatCurveStickForCommunication(ClientConfig).Replace(';', ' ')} to stay within the NHL limit (3/4 inch deep).");
+            }
+
             ClientConfig.Save();
             NetworkCommunication.SendData(
                 Constants.NEW_CURVED_STICK_VALUES,
@@ -2227,8 +2267,10 @@ namespace oomtm450PuckMod_CurvedStick {
                         UnityEngine.Object.Destroy(sharedMesh);
                 }
                 _sharedMeshes.Clear();
-                _stickSkin = null;
+                _bladeLengthenings.Clear();
+                _stickSkins.Clear();
                 _pendingTapeMeshes.Clear();
+                ClearGoalieStickData();
                 lock (_loggedErrors)
                     _loggedErrors.Clear();
 

@@ -49,6 +49,37 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
 
         public const int TIP_MAX = 400;
         public const int TIP_MIN = TIP_MAX * -1;
+
+        /// <summary>
+        /// Array of float, where the heel, middle, toe and tip joints are along the blade of the curved attacker stick of the assets
+        /// (0 is where the blade leaves the shaft, 1 is the end of the blade).
+        /// </summary>
+        internal static readonly float[] JOINT_POSITIONS = new float[] { 0.198f, 0.369f, 0.615f, 0.897f };
+
+        /// <summary>
+        /// Array of float, how much of the turn of each joint (heel, middle, toe, tip) ends up in the bend of the attacker blade.
+        /// Measured on the curved attacker stick of the assets. Making the blade longer doesn't change it, nor where the joints are along the blade.
+        /// </summary>
+        private static readonly float[] SKATER_JOINT_BENDS = new float[] { 1f, 1f, 1.05f, 0.8f };
+
+        /// <summary>
+        /// Array of float, same as SKATER_JOINT_BENDS for the goalie stick, which has no tip joint.
+        /// </summary>
+        private static readonly float[] GOALIE_JOINT_BENDS = new float[] { 1f, 1f, 1f, 0f };
+
+        /// <summary>
+        /// Const float, deepest curve allowed on a skater stick, as a part of the length of the blade.
+        /// NHL rule 10.1 : the curve can't be more than 3/4 inch (1.9 cm) deep, measured from a straight line going from the heel
+        /// to the end of the blade, on a blade that can be 12 1/2 inches (32 cm) long.
+        /// </summary>
+        public const float SKATER_MAX_CURVE_DEPTH = 1.9f / 32f;
+
+        /// <summary>
+        /// Const float, deepest curve allowed on a goalie stick, as a part of the length of the blade.
+        /// The NHL doesn't limit or measure the curve of a goalie stick (rule 10.2), so the IIHF rule 10.2 is used :
+        /// the curve can't be more than 1.5 cm deep, on a blade that can be 39.5 cm long.
+        /// </summary>
+        public const float GOALIE_MAX_CURVE_DEPTH = 1.5f / 39.5f;
         #endregion
 
         #region Properties
@@ -180,7 +211,107 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
             Logging.Log($"Wrote client config : {ToString()}", this, true);
         }
 
-        internal void CheckCurveValues() {
+        /// <summary>
+        /// Function that returns the curve to use when the stick is a goalie stick : the heel, middle and toe curves, no tip curve,
+        /// lowered if the curve is deeper than what is allowed for a goalie stick.
+        /// The values of the config are not changed, so the full curve is back when the player takes a skater stick again.
+        /// </summary>
+        /// <returns>ClientConfig, copy of the config with the curve of the goalie stick.</returns>
+        internal ClientConfig GetGoalieCurve() {
+            ClientConfig goalieCurve = new ClientConfig {
+                LogInfo = LogInfo,
+                HeelCurve = HeelCurve,
+                MiddleCurve = MiddleCurve,
+                ToeCurve = ToeCurve,
+                TipCurve = 0,
+            };
+
+            goalieCurve.CheckJointValues();
+            goalieCurve.LimitCurveDepth(GOALIE_JOINT_BENDS, GOALIE_MAX_CURVE_DEPTH);
+            return goalieCurve;
+        }
+
+        /// <summary>
+        /// Function that estimates how deep a curve is, as a part of the length of the blade, the way a referee measures it :
+        /// the biggest distance between the blade and a straight line going from the heel to the end of the blade.
+        /// The blade is taken as straight pieces that turn at each joint.
+        /// </summary>
+        /// <param name="curveValues">Array of int, curve of the heel, middle, toe and tip.</param>
+        /// <param name="jointBends">Array of float, how much of the turn of each joint ends up in the bend of the blade.</param>
+        /// <returns>Float, depth of the curve divided by the length of the blade.</returns>
+        internal static float GetCurveDepth(int[] curveValues, float[] jointBends) {
+            // Corners of the blade, seen from above : where it leaves the shaft, the joints, then its end.
+            double[] x = new double[JOINT_POSITIONS.Length + 2], y = new double[JOINT_POSITIONS.Length + 2];
+            double angle = 0d, previousPosition = 0d;
+            for (int i = 0; i <= JOINT_POSITIONS.Length; i++) {
+                double position = i < JOINT_POSITIONS.Length ? JOINT_POSITIONS[i] : 1d;
+                x[i + 1] = x[i] + (position - previousPosition) * Math.Cos(angle);
+                y[i + 1] = y[i] + (position - previousPosition) * Math.Sin(angle);
+                previousPosition = position;
+
+                // Same turn as the one given to the bones of the stick for the curve value.
+                if (i < JOINT_POSITIONS.Length)
+                    angle += jointBends[i] * 2d * Math.Atan(curveValues[i] / 1000d);
+            }
+
+            int end = x.Length - 1;
+            double lineLength = Math.Sqrt(x[end] * x[end] + y[end] * y[end]);
+            if (lineLength <= 0d)
+                return 0f;
+
+            double depth = 0d;
+            for (int i = 1; i < end; i++)
+                depth = Math.Max(depth, Math.Abs(x[end] * y[i] - x[i] * y[end]) / lineLength);
+
+            return (float)depth;
+        }
+
+        /// <summary>
+        /// Function that lowers all the curve values together, keeping the shape of the curve, if the curve is deeper than allowed.
+        /// </summary>
+        /// <param name="jointBends">Array of float, how much of the turn of each joint ends up in the bend of the blade.</param>
+        /// <param name="maxDepth">Float, deepest curve allowed, as a part of the length of the blade.</param>
+        /// <returns>Bool, true if the curve was lowered.</returns>
+        private bool LimitCurveDepth(float[] jointBends, float maxDepth) {
+            int[] curveValues = new int[] { HeelCurve, MiddleCurve, ToeCurve, TipCurve };
+            if (GetCurveDepth(curveValues, jointBends) <= maxDepth)
+                return false;
+
+            // Biggest part of the curve that is not too deep.
+            int[] loweredValues = new int[curveValues.Length];
+            double min = 0d, max = 1d;
+            for (int step = 0; step < 24; step++) {
+                double scale = (min + max) / 2d;
+                for (int i = 0; i < curveValues.Length; i++)
+                    loweredValues[i] = (int)(curveValues[i] * scale);
+
+                if (GetCurveDepth(loweredValues, jointBends) <= maxDepth)
+                    min = scale;
+                else
+                    max = scale;
+            }
+
+            for (int i = 0; i < curveValues.Length; i++)
+                loweredValues[i] = (int)(curveValues[i] * min);
+
+            HeelCurve = loweredValues[0];
+            MiddleCurve = loweredValues[1];
+            ToeCurve = loweredValues[2];
+            TipCurve = loweredValues[3];
+            return true;
+        }
+
+        /// <summary>
+        /// Function that brings the curve within what is allowed for a skater stick : each value within its minimum and maximum,
+        /// then the whole curve not deeper than the NHL limit.
+        /// </summary>
+        /// <returns>Bool, true if the values were lowered together because the curve was deeper than the NHL limit.</returns>
+        internal bool CheckCurveValues() {
+            CheckJointValues();
+            return LimitCurveDepth(SKATER_JOINT_BENDS, SKATER_MAX_CURVE_DEPTH);
+        }
+
+        private void CheckJointValues() {
             if (HeelCurve > HEEL_MAX)
                 HeelCurve = HEEL_MAX;
             else if (HeelCurve < HEEL_MIN)
