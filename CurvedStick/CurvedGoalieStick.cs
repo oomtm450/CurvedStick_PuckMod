@@ -321,15 +321,18 @@ namespace oomtm450PuckMod_CurvedStick {
                         goalieBladeCollider.Vertices = vertices;
                         goalieBladeCollider.Triangles = triangles;
                         goalieBladeCollider.Rig = rig;
+
+                        // Two goalie sticks have the same blade if it is read from the same mesh by a collider set the same way in its stick.
+                        Mesh colliderMesh = mainCollider ? mainCollider.sharedMesh : null;
+                        Mesh renderedMesh = stickMeshFilter ? stickMeshFilter.sharedMesh : null;
+                        goalieBladeCollider.BladeKey = $"{(colliderMesh ? colliderMesh.GetHashCode() : 0)}|{(renderedMesh ? renderedMesh.GetHashCode() : 0)}|{vertices.Length}|{GetBladeColliderTransformKey(bladeGameObject.transform, stickMeshComponent.transform)}";
                     }
 
-                    List<Mesh> sliceMeshes = CreateGoalieBladeSliceMeshes(goalieBladeCollider, curve, handedness);
-                    if (sliceMeshes.Count == 0) {
+                    // The colliders are made once for all the sticks that have the same blade, curve and handedness.
+                    GoalieBladeCollider bladeCollider = goalieBladeCollider;
+                    string key = $"goalie|{bladeCollider.BladeKey}|{handedness}|{curve.HeelCurve}|{curve.MiddleCurve}|{curve.ToeCurve}";
+                    if (!SetBladeColliderMeshes(bladeGameObject, mainCollider, key, () => CreateGoalieBladeSliceMeshes(bladeCollider, curve, handedness)))
                         LogErrorOnce("The blade collider of the goalie stick can't be cut in slices, the curve can't be applied to the collisions.");
-                        continue;
-                    }
-
-                    SetBladeColliderMeshes(bladeGameObject, mainCollider, sliceMeshes);
                 }
             }
             catch (Exception ex) {
@@ -741,6 +744,11 @@ namespace oomtm450PuckMod_CurvedStick {
             /// GoalieBladeRig, rig of the blade, in the space of the collider.
             /// </summary>
             internal GoalieBladeRig Rig;
+
+            /// <summary>
+            /// String, what tells the blade apart from the blade of another goalie stick : two blades with the same key have the same shape.
+            /// </summary>
+            internal string BladeKey;
         }
 
         /// <summary>

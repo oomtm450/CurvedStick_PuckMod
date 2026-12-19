@@ -910,6 +910,9 @@ namespace oomtm450PuckMod_CurvedStick {
                 if (!stickMesh)
                     return;
 
+                // The stick keeps the center of mass and the inertia it has with the colliders of the game. (server-side)
+                StickMassProperties massProperties = ServerFunc.IsDedicatedServer() ? GetStickMassProperties(stickMesh) : null;
+
                 string handednessStr;
                 if (handedness == PlayerHandedness.Right)
                     handednessStr = CurvedStickAsset.RIGHT;
@@ -918,6 +921,8 @@ namespace oomtm450PuckMod_CurvedStick {
 
                 if (isGoalieStick) {
                     SetCurvedGoalieStick(player, stickMesh, curve, handednessStr);
+                    if (massProperties)
+                        massProperties.Apply();
                     return;
                 }
 
@@ -940,6 +945,9 @@ namespace oomtm450PuckMod_CurvedStick {
                         SetCurvedStickMagicServer(bladeGameObject, prefabSkinnedMeshRendererBlade, curve, handednessStr);
                         ChangeLayerOfAllChild(bladeGameObject.transform, bladeGameObject.layer);
                     }
+
+                    if (massProperties)
+                        massProperties.Apply();
                 }
             }
             catch (Exception ex) {
@@ -1802,7 +1810,10 @@ namespace oomtm450PuckMod_CurvedStick {
                 // Set stick mesh values.
                 SetTransformRotationForCurve(skinnedMeshRenderer, handedness, curve);
 
-                SetCurvedBladeColliders(gameObject, skinnedMeshRenderer, meshCollider);
+                // The blade is the same for every stick that has the same curve, handedness and blade length : its colliders are made once.
+                int bladeLength = Math.Max(Configs.ClientConfig.BLADE_LENGTH_MIN, Math.Min(Configs.ClientConfig.BLADE_LENGTH_MAX, curve.BladeLength));
+                string key = $"skater|{prefabSkinnedMeshRenderer.sharedMesh.GetHashCode()}|{handedness}|{curve.HeelCurve}|{curve.MiddleCurve}|{curve.ToeCurve}|{curve.TipCurve}|{bladeLength}|{GetBladeColliderTransformKey(gameObject.transform, null)}";
+                SetBladeColliderMeshes(gameObject, meshCollider, key, () => CreateCurvedBladeColliderMeshes(skinnedMeshRenderer));
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(SetCurvedStickMagicServer)}.\n{ex}");
@@ -1810,16 +1821,15 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         /// <summary>
-        /// Function that gives the curved blade its collision. (server-side)
+        /// Function that makes the collision of a curved blade. (server-side)
         /// The stick is a moving rigidbody, so each of its mesh colliders has to be convex : a single collider wraps the whole
         /// curved blade like a stretched film and fills the hollow of the curve, the puck then hits the blade where there is nothing to see.
         /// The blade is cut in slices along its length instead, with one convex collider per slice, so the collision follows the curve.
         /// The colliders are all on the GameObject of the blade collider of the game, to keep its tag, layer and transform.
         /// </summary>
-        /// <param name="gameObject">GameObject, GameObject containing the blade collider of the game.</param>
         /// <param name="skinnedMeshRenderer">SkinnedMeshRenderer, curved blade to bake the colliders from.</param>
-        /// <param name="mainCollider">MeshCollider, blade collider of the game.</param>
-        private static void SetCurvedBladeColliders(GameObject gameObject, SkinnedMeshRenderer skinnedMeshRenderer, MeshCollider mainCollider) {
+        /// <returns>List of Mesh, one mesh per slice from the heel to the tip. Not empty.</returns>
+        private static List<Mesh> CreateCurvedBladeColliderMeshes(SkinnedMeshRenderer skinnedMeshRenderer) {
             Mesh bakedMesh = new Mesh();
             List<Mesh> sliceMeshes;
             try {
@@ -1839,72 +1849,7 @@ namespace oomtm450PuckMod_CurvedStick {
             else
                 UnityEngine.Object.Destroy(bakedMesh);
 
-            SetBladeColliderMeshes(gameObject, mainCollider, sliceMeshes);
-        }
-
-        /// <summary>
-        /// Method that gives the slices of a curved blade to the colliders of the blade, one convex collider per slice. (server-side)
-        /// Colliders are added or removed to match the number of slices.
-        /// </summary>
-        /// <param name="gameObject">GameObject, GameObject containing the blade collider of the game.</param>
-        /// <param name="mainCollider">MeshCollider, blade collider of the game.</param>
-        /// <param name="sliceMeshes">List of Mesh, one mesh per slice from the heel to the tip. Not empty.</param>
-        private static void SetBladeColliderMeshes(GameObject gameObject, MeshCollider mainCollider, List<Mesh> sliceMeshes) {
-            // The game reads the bounds of its own blade collider to place pucks at the stick : it gets the slice of the middle of the blade.
-            List<MeshCollider> meshColliders = new List<MeshCollider> { mainCollider };
-            foreach (MeshCollider otherCollider in gameObject.GetComponents<MeshCollider>()) {
-                if (otherCollider != mainCollider)
-                    meshColliders.Add(otherCollider);
-            }
-
-            int mainSliceIndex = sliceMeshes.Count / 2;
-            Mesh mainSliceMesh = sliceMeshes[mainSliceIndex];
-            sliceMeshes.RemoveAt(mainSliceIndex);
-            sliceMeshes.Insert(0, mainSliceMesh);
-
-            for (int i = 0; i < sliceMeshes.Count; i++) {
-                MeshCollider meshCollider;
-                if (i < meshColliders.Count)
-                    meshCollider = meshColliders[i];
-                else {
-                    meshCollider = gameObject.AddComponent<MeshCollider>();
-                    meshCollider.convex = true;
-                    meshCollider.isTrigger = mainCollider.isTrigger;
-                    meshCollider.sharedMaterial = mainCollider.sharedMaterial;
-                    meshCollider.contactOffset = mainCollider.contactOffset;
-                    meshCollider.cookingOptions = mainCollider.cookingOptions;
-                    meshCollider.includeLayers = mainCollider.includeLayers;
-                    meshCollider.excludeLayers = mainCollider.excludeLayers;
-                    meshCollider.layerOverridePriority = mainCollider.layerOverridePriority;
-                    meshCollider.providesContacts = mainCollider.providesContacts;
-                }
-
-                Mesh oldColliderMesh = meshCollider.sharedMesh;
-                meshCollider.sharedMesh = sliceMeshes[i];
-                meshCollider.enabled = mainCollider.enabled;
-                DestroyCurvedStickColliderMesh(oldColliderMesh);
-            }
-
-            // Colliders left from a curve that needed more slices.
-            for (int i = sliceMeshes.Count; i < meshColliders.Count; i++) {
-                Mesh oldColliderMesh = meshColliders[i].sharedMesh;
-                meshColliders[i].sharedMesh = null;
-                UnityEngine.Object.Destroy(meshColliders[i]);
-                DestroyCurvedStickColliderMesh(oldColliderMesh);
-            }
-        }
-
-        /// <summary>
-        /// Function that destroys a blade collider mesh, only if it was baked by this mod.
-        /// The first time a stick is curved, its collider still holds the mesh of the stick prefab, an asset shared by every
-        /// stick spawned from that prefab : destroying it takes the blade collision away from all of them until the server restarts.
-        /// Another mod can also have put the mesh of another stick there (MaxPractice did, with the blade mesh of the goalie stick prefab,
-        /// which left every goalie blade without collision).
-        /// </summary>
-        /// <param name="colliderMesh">Mesh, mesh that was in a blade collider.</param>
-        private static void DestroyCurvedStickColliderMesh(Mesh colliderMesh) {
-            if (colliderMesh != null && colliderMesh.name.StartsWith(CURVED_STICK_COLLIDER_MESH_NAME_PREFIX))
-                UnityEngine.Object.Destroy(colliderMesh);
+            return sliceMeshes;
         }
 
         /// <summary>
@@ -2424,6 +2369,7 @@ namespace oomtm450PuckMod_CurvedStick {
                 _stickSkins.Clear();
                 _pendingTapeMeshes.Clear();
                 ClearGoalieStickData();
+                ClearBladeColliderMeshes();
                 lock (_loggedErrors)
                     _loggedErrors.Clear();
 
