@@ -1947,17 +1947,22 @@ namespace oomtm450PuckMod_CurvedStick {
             if (length <= 0f)
                 return sliceMeshes;
 
-            // Each triangle goes in the slice its center is in. A triangle brings its three corners with it,
-            // so the slices overlap a little and leave no gap between them.
+            // A triangle goes in every slice it touches, so a triangle that crosses the limit between two slices is in both of them.
+            // Each collider wraps all the corners of its triangles : every triangle of the blade is whole inside at least one collider,
+            // and two neighbour colliders both hold the full section of the blade where they meet. The colliders overlap there,
+            // whatever the way the mesh is made, so the surface of the blade has no gap and no seam the puck could go through.
             List<int>[] slicesTriangles = new List<int>[CURVED_STICK_COLLIDER_SLICE_COUNT];
             for (int i = 0; i < slicesTriangles.Length; i++)
                 slicesTriangles[i] = new List<int>();
 
             for (int i = 0; i + 2 < triangles.Length; i += 3) {
-                Vector3 center = (straightVertices[triangles[i]] + straightVertices[triangles[i + 1]] + straightVertices[triangles[i + 2]]) / 3f;
-                int slice = (int)((Vector3.Dot(center, lengthDirection) - min) / length * CURVED_STICK_COLLIDER_SLICE_COUNT);
-                slice = Math.Max(0, Math.Min(CURVED_STICK_COLLIDER_SLICE_COUNT - 1, slice));
-                slicesTriangles[slice].AddRange(new int[] { triangles[i], triangles[i + 1], triangles[i + 2] });
+                float position0 = Vector3.Dot(straightVertices[triangles[i]], lengthDirection);
+                float position1 = Vector3.Dot(straightVertices[triangles[i + 1]], lengthDirection);
+                float position2 = Vector3.Dot(straightVertices[triangles[i + 2]], lengthDirection);
+                int firstSlice = GetCurvedBladeSliceIndex(Math.Min(position0, Math.Min(position1, position2)), min, length);
+                int lastSlice = GetCurvedBladeSliceIndex(Math.Max(position0, Math.Max(position1, position2)), min, length);
+                for (int slice = firstSlice; slice <= lastSlice; slice++)
+                    slicesTriangles[slice].AddRange(new int[] { triangles[i], triangles[i + 1], triangles[i + 2] });
             }
 
             // A slice without enough triangles to have a volume is joined to the next one (the last one to the previous one).
@@ -2002,6 +2007,18 @@ namespace oomtm450PuckMod_CurvedStick {
             }
 
             return sliceMeshes;
+        }
+
+        /// <summary>
+        /// Function that finds the slice of the curved blade a position along the length of the straight blade is in.
+        /// </summary>
+        /// <param name="position">Float, position along the length of the straight blade.</param>
+        /// <param name="min">Float, position of the start of the blade.</param>
+        /// <param name="length">Float, length of the blade.</param>
+        /// <returns>Int, index of the slice.</returns>
+        private static int GetCurvedBladeSliceIndex(float position, float min, float length) {
+            int slice = (int)((position - min) / length * CURVED_STICK_COLLIDER_SLICE_COUNT);
+            return Math.Max(0, Math.Min(CURVED_STICK_COLLIDER_SLICE_COUNT - 1, slice));
         }
 
         private static void SetTransformRotationForCurve(SkinnedMeshRenderer skinnedMeshRenderer, string handedness, Configs.ClientConfig curve) {
