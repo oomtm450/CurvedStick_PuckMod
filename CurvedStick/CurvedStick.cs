@@ -821,16 +821,16 @@ namespace oomtm450PuckMod_CurvedStick {
 
                     case Constants.NEW_CURVED_STICK_VALUES: // SERVER-SIDE : Receive new stick values and asks everyone to update it.
                         string[] splittedDataStrNewCurveStickValues = dataStr.Split(';');
-                        if (!_playersCurve.TryGetValue(clientId, out Configs.ClientConfig curveNewCurveStickValues)) {
-                            curveNewCurveStickValues = new Configs.ClientConfig();
-                            _playersCurve.Add(clientId, curveNewCurveStickValues);
-                        }
 
+                        // The values are read and checked apart from the stored ones, so a message that can't be read
+                        // to the end leaves nothing unchecked in the curve of the player.
+                        Configs.ClientConfig curveNewCurveStickValues = new Configs.ClientConfig();
                         ReadCurveStickFromCommunication(curveNewCurveStickValues, splittedDataStrNewCurveStickValues, 0);
 
                         curveNewCurveStickValues.CheckCurveValues();
                         curveNewCurveStickValues.CheckGoalieCurveValues();
 
+                        _playersCurve.AddOrUpdate(clientId, curveNewCurveStickValues);
                         _sticksToUpdate.Add(clientId);
                         break;
                 }
@@ -844,12 +844,11 @@ namespace oomtm450PuckMod_CurvedStick {
             try {
                 string[] splittedDataStrSetCurvedStick = dataStr.Split(';');
                 ulong clientId = ulong.Parse(splittedDataStrSetCurvedStick[0]);
-                if (!_playersCurve.TryGetValue(clientId, out Configs.ClientConfig curveSetCurvedStick)) {
-                    curveSetCurvedStick = new Configs.ClientConfig();
-                    _playersCurve.Add(clientId, curveSetCurvedStick);
-                }
 
+                // Stored only once the whole message is read, so a message cut short doesn't leave half a curve.
+                Configs.ClientConfig curveSetCurvedStick = new Configs.ClientConfig();
                 ReadCurveStickFromCommunication(curveSetCurvedStick, splittedDataStrSetCurvedStick, 1);
+                _playersCurve.AddOrUpdate(clientId, curveSetCurvedStick);
 
                 Player player = PlayerRegistry.GetPlayerByClientId(clientId);
                 if (player == null || !player)
