@@ -48,6 +48,19 @@ namespace oomtm450PuckMod_CurvedStick.SystemFunc {
                 _list.Add(value);
         }
 
+        /// <summary>
+        /// Function that empties the list and returns what it contained, in one step :
+        /// nothing added by another thread in the meantime is lost.
+        /// </summary>
+        /// <returns>List of T, content of the list before it was emptied.</returns>
+        public List<T> TakeAll() {
+            lock (_locker) {
+                List<T> values = new List<T>(_list);
+                _list.Clear();
+                return values;
+            }
+        }
+
         public bool Remove(T value) {
             lock (_locker)
                 return _list.Remove(value);
@@ -69,8 +82,9 @@ namespace oomtm450PuckMod_CurvedStick.SystemFunc {
         }
 
         public IEnumerator<T> GetEnumerator() {
+            // Enumerates a copy : the lock is released before the list is read by the caller.
             lock (_locker)
-                return _list.GetEnumerator();
+                return new List<T>(_list).GetEnumerator();
         }
 
         IEnumerator IEnumerable.GetEnumerator() {

@@ -118,6 +118,11 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Const double, maximum time in milliseconds used per frame to make the skinned copy of a blade tape mesh.
         /// </summary>
         private const double MAX_TAPE_SKINNING_MILLISECONDS_PER_FRAME = 1.5d;
+
+        /// <summary>
+        /// Const int, number of frames between two checks that the renderers of the game replaced by the mod are still hidden. (client-side)
+        /// </summary>
+        private const int GAME_RENDERERS_CHECK_FRAMES = 30;
         #endregion
 
         #region Fields/Properties
@@ -197,6 +202,11 @@ namespace oomtm450PuckMod_CurvedStick {
         private static readonly Dictionary<KeyValuePair<Mesh, Mesh>, List<KeyValuePair<MeshFilter, SkinnedMeshRenderer>>> _pendingTapeMeshes = new Dictionary<KeyValuePair<Mesh, Mesh>, List<KeyValuePair<MeshFilter, SkinnedMeshRenderer>>>();
 
         /// <summary>
+        /// Int, number of frames since the renderers of the game replaced by the mod were last checked.
+        /// </summary>
+        private static int _clientFrameCounter = 0;
+
+        /// <summary>
         /// Bool, true if the client asked to be warned because of versionning problems.
         /// </summary>
         private static bool _askForModOutOfDateWarning = false;
@@ -260,8 +270,9 @@ namespace oomtm450PuckMod_CurvedStick {
                     else {
                         if (++_frameCounter % 8 == 0) { // Check and send sticks update every x frames.
                             _frameCounter = 0;
-                            List<ulong> sticksToUpdate = new List<ulong>(_sticksToUpdate);
-                            _sticksToUpdate.Clear();
+                            // Taken in one step : the sticks are added from the threads of the timers (UpdateStickTimerCallback),
+                            // one added between a copy and a clear would never be updated.
+                            List<ulong> sticksToUpdate = _sticksToUpdate.TakeAll();
 
                             StringBuilder dataToSend = new StringBuilder();
                             foreach (ulong clientId in sticksToUpdate) {
@@ -326,6 +337,11 @@ namespace oomtm450PuckMod_CurvedStick {
                     return;
 
                 try {
+                    if (++_clientFrameCounter >= GAME_RENDERERS_CHECK_FRAMES) {
+                        _clientFrameCounter = 0;
+                        CheckGameRenderersHidden();
+                    }
+
                     if (!_hasRegisteredWithNamedMessageHandler || !_serverHasResponded) {
                         NetworkManager.Singleton.CustomMessagingManager.RegisterNamedMessageHandler(Constants.FROM_SERVER_TO_CLIENT, ReceiveData);
                         _hasRegisteredWithNamedMessageHandler = true;
@@ -618,8 +634,10 @@ namespace oomtm450PuckMod_CurvedStick {
                     // Nothing to do if the stick has not been curved by the mod yet.
                     SkinnedMeshRenderer curvedStickRenderer = GetCurvedStickRenderer(stickGameObject);
                     MeshRenderer stickMeshRenderer = stickGameObject.GetComponent<MeshRenderer>();
-                    if (curvedStickRenderer && stickMeshRenderer)
+                    if (curvedStickRenderer && stickMeshRenderer) {
                         curvedStickRenderer.sharedMaterials = stickMeshRenderer.sharedMaterials;
+                        SetGameRendererHidden(stickMeshRenderer, true);
+                    }
                 }
                 catch (Exception ex) {
                     Logging.LogError($"Error in {nameof(StickMesh_SetSkinID_Patch)} Postfix().\n{ex}");
@@ -967,14 +985,43 @@ namespace oomtm450PuckMod_CurvedStick {
         private static GameObject GetStickMeshGameObject(Player player, out bool isGoalieStick) {
             isGoalieStick = false;
 
-            Transform stickMeshTransform = FindChildByPath(player.gameObject.transform, "Stick (Attacker)(Clone)", "Rotation Container", "Stick Mesh (Attacker)");
-            if (stickMeshTransform)
-                return stickMeshTransform.gameObject;
+            Stick stick = GetStick(player);
+            if (!stick)
+                return null;
+
+            if (stick.gameObject.name == "Stick (Attacker)(Clone)") {
+                Transform stickMeshTransform = FindChildByPath(stick.transform, "Rotation Container", "Stick Mesh (Attacker)");
+                if (stickMeshTransform)
+                    return stickMeshTransform.gameObject;
+            }
 
             // The references kept by the game are used for the goalie stick, and for the attacker stick if its objects are not named as expected.
-            if (player.Stick && player.Stick.StickMesh) {
-                isGoalieStick = IsGoalieStick(player, player.Stick);
-                return player.Stick.StickMesh.gameObject;
+            if (stick.StickMesh) {
+                isGoalieStick = IsGoalieStick(player, stick);
+                return stick.StickMesh.gameObject;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Function that finds the stick a player currently has.
+        /// The sticks are not searched by name under the player : when a player respawns, the stick that was despawned stays
+        /// a child of the player until the end of the frame, in front of the stick that replaces it. The curve would go to the
+        /// stick that is about to be destroyed, and the new stick would stay as the game made it until the curve is sent again.
+        /// </summary>
+        /// <param name="player">Player, player to find the stick for.</param>
+        /// <returns>Stick, stick of the player or null if the player has no stick.</returns>
+        private static Stick GetStick(Player player) {
+            // The reference kept by the game is the last stick that was spawned for the player.
+            if (player.Stick)
+                return player.Stick;
+
+            // Stick that the game has not linked to its player : only one that is still spawned.
+            foreach (Transform child in player.transform) {
+                Stick stick = child.GetComponent<Stick>();
+                if (stick && stick.IsSpawned)
+                    return stick;
             }
 
             return null;
@@ -1171,13 +1218,54 @@ namespace oomtm450PuckMod_CurvedStick {
                 if (createdGameObject.transform.parent) {
                     MeshRenderer originalMeshRenderer = createdGameObject.transform.parent.GetComponent<MeshRenderer>();
                     if (originalMeshRenderer)
-                        originalMeshRenderer.forceRenderingOff = false;
+                        SetGameRendererHidden(originalMeshRenderer, false);
                 }
 
                 UnityEngine.Object.Destroy(createdGameObject);
             }
 
             _createdGameObjects.Clear();
+        }
+
+        /// <summary>
+        /// Method that hides or shows a renderer of the game that the mod replaces by a curved one (stick or blade tape). (client-side)
+        /// The renderer is kept, the game still uses it, but it is disabled on top of being told not to render : a stick
+        /// was sometimes seen straight under its curved blade tape, which is what a renderer of the game that is still drawn looks like.
+        /// The game never enables or disables these renderers itself.
+        /// </summary>
+        /// <param name="meshRenderer">MeshRenderer, renderer of the game.</param>
+        /// <param name="hidden">Bool, true to hide the renderer, false to show it.</param>
+        private static void SetGameRendererHidden(MeshRenderer meshRenderer, bool hidden) {
+            meshRenderer.enabled = !hidden;
+            meshRenderer.forceRenderingOff = hidden;
+        }
+
+        /// <summary>
+        /// Method that checks that the renderers of the game replaced by the mod are still hidden, and hides again the ones that are not. (client-side)
+        /// Nothing in the game or in the mod shows them again, so this is only a safety net : it is logged once when it happens,
+        /// to know that something does.
+        /// </summary>
+        private static void CheckGameRenderersHidden() {
+            foreach (GameObject createdGameObject in _createdGameObjects) {
+                if (!createdGameObject || !createdGameObject.transform.parent)
+                    continue;
+
+                SkinnedMeshRenderer curvedRenderer = createdGameObject.GetComponent<SkinnedMeshRenderer>();
+                MeshRenderer originalMeshRenderer = createdGameObject.transform.parent.GetComponent<MeshRenderer>();
+                if (!curvedRenderer || !originalMeshRenderer)
+                    continue;
+
+                // A curved blade tape that has no mesh (yet) is not shown : the tape of the game is, see SetCurvedTapeClient.
+                // Same for a curved renderer that could not be set up to its bones : the one of the game is left as it is.
+                if (!curvedRenderer.enabled || !curvedRenderer.sharedMesh || !curvedRenderer.rootBone)
+                    continue;
+
+                if (!originalMeshRenderer.enabled && originalMeshRenderer.forceRenderingOff)
+                    continue;
+
+                SetGameRendererHidden(originalMeshRenderer, true);
+                LogErrorOnce($"The renderer of the game \"{originalMeshRenderer.name}\" was shown again under the curved one of the mod, it was hidden again.");
+            }
         }
 
         private static void ChangeLayerOfAllChild(Transform transform, int layer) {
@@ -1283,7 +1371,7 @@ namespace oomtm450PuckMod_CurvedStick {
                 }
 
                 skinnedMeshRenderer.sharedMaterials = originalMeshRenderer.sharedMaterials;
-                originalMeshRenderer.forceRenderingOff = true;
+                SetGameRendererHidden(originalMeshRenderer, true);
 
                 // The player can have changed the length of the blade since the stick was curved.
                 SetBladeLength(skinnedMeshRenderer, prefabSkinnedMeshRenderer, curve.BladeLength);
@@ -1342,7 +1430,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     // No tape, or a tape that can't be curved : the renderer of the game is shown as is.
                     curvedTapeRenderer.sharedMesh = null;
                     curvedTapeRenderer.enabled = false;
-                    tapeMeshRenderer.forceRenderingOff = false;
+                    SetGameRendererHidden(tapeMeshRenderer, false);
                     return;
                 }
 
@@ -1354,7 +1442,7 @@ namespace oomtm450PuckMod_CurvedStick {
                 curvedTapeRenderer.sharedMaterials = tapeMeshRenderer.sharedMaterials;
                 curvedTapeRenderer.enabled = true;
 
-                tapeMeshRenderer.forceRenderingOff = true;
+                SetGameRendererHidden(tapeMeshRenderer, true);
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(SetCurvedTapeClient)}.\n{ex}");

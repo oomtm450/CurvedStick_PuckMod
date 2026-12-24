@@ -102,7 +102,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     return;
 
                 skinnedMeshRenderer.sharedMaterials = originalMeshRenderer.sharedMaterials;
-                originalMeshRenderer.forceRenderingOff = true;
+                SetGameRendererHidden(originalMeshRenderer, true);
 
                 // Turn the joints. The bones are the base, then one per joint.
                 Quaternion[] jointRotations = rig.GetJointRotations(_attackerCurveModel, curve, handedness);
