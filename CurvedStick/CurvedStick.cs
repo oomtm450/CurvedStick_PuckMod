@@ -53,6 +53,11 @@ namespace oomtm450PuckMod_CurvedStick {
         private const string ASK_SERVER_FOR_DATA = Constants.MOD_NAME + "ASKDATA";
 
         /// <summary>
+        /// Const string, end of the chat messages about the blade length when the server doesn't allow a longer blade.
+        /// </summary>
+        private const string BLADE_LENGTH_NOT_ALLOWED_MESSAGE = ", but this server doesn't allow a longer blade.";
+
+        /// <summary>
         /// Const int, number of bytes of text (UTF-8) that fit in a chat message of the game (ChatMessage.Content is a FixedString512Bytes).
         /// The game cuts the rest without a warning.
         /// </summary>
@@ -68,7 +73,7 @@ namespace oomtm450PuckMod_CurvedStick {
         /// </summary>
         private const int TIP_JOINT_INDEX = 3;
 
-        private static string HELP_MESSAGE { get; } = $"Curve stick commands:\n<b>/curve</b> - Adjust all curve values heel, middle, toe and tip ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX} {Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX} {Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX} {Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n<b>/resetcurve</b> - Reset all curve values\n<b>/heelcurve</b> - Adjust the curve on the heel ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX})\n<b>/middlecurve</b> - Adjust the curve on the middle ({Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX})\n<b>/toecurve</b> - Adjust the curve on the toe ({Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX})\n<b>/tipcurve</b> - Adjust the curve on the tip ({Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n<b>/bladelength</b> - Adjust how much longer the skater blade is, in % ({Configs.ClientConfig.BLADE_LENGTH_MIN}-{Configs.ClientConfig.BLADE_LENGTH_MAX})\nThe whole curve can't be deeper than the NHL limit (3/4 inch), the values are lowered together when it is.\nAs a goalie, the commands change the curve of the goalie stick, which is saved apart from the skater one. It has no tip curve and a lower limit (1.5 cm).\n";
+        private static string HELP_MESSAGE { get; } = $"Curve stick commands:\n<b>/curve</b> - Adjust all curve values heel, middle, toe and tip ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX} {Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX} {Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX} {Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n<b>/resetcurve</b> - Reset all curve values\n<b>/heelcurve</b> - Adjust the curve on the heel ({Configs.ClientConfig.HEEL_MIN}-{Configs.ClientConfig.HEEL_MAX})\n<b>/middlecurve</b> - Adjust the curve on the middle ({Configs.ClientConfig.MIDDLE_MIN}-{Configs.ClientConfig.MIDDLE_MAX})\n<b>/toecurve</b> - Adjust the curve on the toe ({Configs.ClientConfig.TOE_MIN}-{Configs.ClientConfig.TOE_MAX})\n<b>/tipcurve</b> - Adjust the curve on the tip ({Configs.ClientConfig.TIP_MIN}-{Configs.ClientConfig.TIP_MAX})\n<b>/bladelength</b> - Adjust how much longer the skater blade is, in % ({Configs.ClientConfig.BLADE_LENGTH_MIN}-{Configs.ClientConfig.BLADE_LENGTH_MAX}), if the server allows it\nThe whole curve can't be deeper than the NHL limit (3/4 inch), the values are lowered together when it is.\nAs a goalie, the commands change the curve of the goalie stick, which is saved apart from the skater one. It has no tip curve and a lower limit (1.5 cm).\n";
 
         private const ulong REPLAY_PLAYER_OFFSET = 1337UL;
 
@@ -413,13 +418,18 @@ namespace oomtm450PuckMod_CurvedStick {
                             content = content.Replace(@"/bladelength", "").Trim().TrimEnd('%').Trim();
 
                             if (string.IsNullOrEmpty(content)) {
-                                AddClientChatMessage($"The blade of the skater stick is {ClientConfig.BladeLength}% longer");
+                                AddClientChatMessage($"The blade of the skater stick is {ClientConfig.BladeLength}% longer{(ServerConfig.AllowBladeLength ? "" : BLADE_LENGTH_NOT_ALLOWED_MESSAGE)}");
                                 return false;
                             }
 
                             if (int.TryParse(content, out int bladeLength)) {
+                                // The value is saved and sent even if the server doesn't allow a longer blade : the server is the one
+                                // that leaves it out, and the value is there for the servers that allow it.
                                 ClientConfig.BladeLength = Math.Max(Configs.ClientConfig.BLADE_LENGTH_MIN, Math.Min(Configs.ClientConfig.BLADE_LENGTH_MAX, bladeLength));
                                 changeCurve = true;
+
+                                if (!ServerConfig.AllowBladeLength)
+                                    AddClientChatMessage($"The blade length is saved as {ClientConfig.BladeLength}%{BLADE_LENGTH_NOT_ALLOWED_MESSAGE}");
                             }
                         }
                         else {
@@ -771,6 +781,13 @@ namespace oomtm450PuckMod_CurvedStick {
                         _askForModOutOfDateWarning = true;
                         break;
 
+                    case Configs.ServerConfig.CONFIG_DATA_NAME: // CLIENT-SIDE : Config of the server, to know what the server allows.
+                        if (clientId != NetworkManager.ServerClientId)
+                            break;
+
+                        ServerConfig = Configs.ServerConfig.SetConfig(dataStr) ?? new Configs.ServerConfig();
+                        break;
+
                     case nameof(SetCurvedStick):
                         SetCurvedStickClientReceiveData(dataStr);
                         break;
@@ -790,7 +807,7 @@ namespace oomtm450PuckMod_CurvedStick {
                                 continue;
 
                             if (realPlayer.IsLocalPlayer)
-                                SetCurvedStick(_player, ClientConfig, realPlayer.Handedness);
+                                SetCurvedStick(_player, GetLocalPlayerCurve(), realPlayer.Handedness);
                             else if (_playersCurve.TryGetValue(_player.OwnerClientId - REPLAY_PLAYER_OFFSET, out Configs.ClientConfig replayPlayerCurve))
                                 SetCurvedStick(_player, replayPlayerCurve, realPlayer.Handedness);
                         }
@@ -829,6 +846,7 @@ namespace oomtm450PuckMod_CurvedStick {
                             break;
 
                         NetworkCommunication.SendData(Constants.MOD_NAME + "_" + nameof(MOD_VERSION), MOD_VERSION, clientId, Constants.FROM_SERVER_TO_CLIENT, ServerConfig);
+                        NetworkCommunication.SendData(Configs.ServerConfig.CONFIG_DATA_NAME, ServerConfig.ToString(), clientId, Constants.FROM_SERVER_TO_CLIENT, ServerConfig);
                         StringBuilder dataToSend = new StringBuilder();
                         Dictionary<ulong, Configs.ClientConfig> playersCurve = new Dictionary<ulong, Configs.ClientConfig>(_playersCurve);
                         foreach (KeyValuePair<ulong, Configs.ClientConfig> curve in playersCurve)
@@ -849,6 +867,11 @@ namespace oomtm450PuckMod_CurvedStick {
 
                         curveNewCurveStickValues.CheckCurveValues();
                         curveNewCurveStickValues.CheckGoalieCurveValues();
+
+                        // Left out here, before the values are stored : the colliders of the server and the sticks
+                        // every client is told to show all come from the stored values.
+                        if (!ServerConfig.AllowBladeLength)
+                            curveNewCurveStickValues.BladeLength = Configs.ClientConfig.BLADE_LENGTH_MIN;
 
                         _playersCurve.AddOrUpdate(clientId, curveNewCurveStickValues);
                         _sticksToUpdate.Add(clientId);
@@ -2166,6 +2189,21 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         /// <summary>
+        /// Function that gives the curves to show on the stick of the local player (client-side) : the ones of the client config,
+        /// without the longer blade if the server doesn't allow it.
+        /// </summary>
+        /// <returns>ClientConfig, curves of the local player.</returns>
+        private static Configs.ClientConfig GetLocalPlayerCurve() {
+            if (ServerConfig.AllowBladeLength || ClientConfig.BladeLength == Configs.ClientConfig.BLADE_LENGTH_MIN)
+                return ClientConfig;
+
+            Configs.ClientConfig curve = new Configs.ClientConfig();
+            ReadCurveStickFromCommunication(curve, FormatCurveStickForCommunication(ClientConfig).Split(';'), 0);
+            curve.BladeLength = Configs.ClientConfig.BLADE_LENGTH_MIN;
+            return curve;
+        }
+
+        /// <summary>
         /// Function that writes a curve to show it in the chat.
         /// </summary>
         /// <param name="config">ClientConfig, curves of the player.</param>
@@ -2266,7 +2304,7 @@ namespace oomtm450PuckMod_CurvedStick {
                     return;
 
                 if (player.IsLocalPlayer)
-                    SetCurvedStick(player, ClientConfig);
+                    SetCurvedStick(player, GetLocalPlayerCurve());
                 else
                     SetCurvedStick(player, _playersCurve[player.OwnerClientId]);
             }

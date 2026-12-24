@@ -19,6 +19,12 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
         /// Bool, true if the info logs must be printed.
         /// </summary>
         public bool LogInfo { get; set; } = true;
+
+        /// <summary>
+        /// Bool, true if the players can make the blade of their skater stick longer (/bladelength).
+        /// False by default : the blade of every stick has the length of the game.
+        /// </summary>
+        public bool AllowBladeLength { get; set; } = false;
         #endregion
 
         #region Methods/Functions
