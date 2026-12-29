@@ -57,14 +57,14 @@ namespace oomtm450PuckMod_CurvedStick.Configs {
         public const int BLADE_LENGTH_MIN = 0;
 
         /// <summary>
-        /// Array of float, where the heel, middle, toe and tip joints are along the blade of the curved attacker stick of the assets
+        /// Array of float, where the heel, middle, toe and tip joints are along the blade of the attacker stick
         /// (0 is where the blade leaves the shaft, 1 is the end of the blade).
         /// </summary>
         internal static readonly float[] JOINT_POSITIONS = new float[] { 0.198f, 0.369f, 0.615f, 0.897f };
 
         /// <summary>
         /// Array of float, how much of the turn of each joint (heel, middle, toe, tip) ends up in the bend of the attacker blade.
-        /// Measured on the curved attacker stick of the assets. Making the blade longer doesn't change it, nor where the joints are along the blade.
+        /// Measured on the curved attacker stick. Making the blade longer doesn't change it, nor where the joints are along the blade.
         /// </summary>
         private static readonly float[] SKATER_JOINT_BENDS = new float[] { 1f, 1f, 1.05f, 0.8f };
 
