@@ -95,11 +95,6 @@ namespace oomtm450PuckMod_CurvedStick {
         private const int CURVED_STICK_COLLIDER_SLICE_COUNT = 8;
 
         /// <summary>
-        /// Const int, number of triangles a slice of the curved blade needs to get a collider of its own.
-        /// </summary>
-        private const int CURVED_STICK_COLLIDER_SLICE_MIN_TRIANGLES = 4;
-
-        /// <summary>
         /// Const string, prefix of the name of the skinned blade tape meshes created by the mod (client-side).
         /// Must not start with the prefix of the stick meshes, the tape would be mistaken for the stick.
         /// </summary>
@@ -129,6 +124,16 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Const int, number of frames between two checks that the renderers of the game replaced by the mod are still hidden. (client-side)
         /// </summary>
         private const int GAME_RENDERERS_CHECK_FRAMES = 30;
+
+        /// <summary>
+        /// Const string, handedness of a player that shoots left.
+        /// </summary>
+        internal const string LEFT = "left";
+
+        /// <summary>
+        /// Const string, handedness of a player that shoots right.
+        /// </summary>
+        internal const string RIGHT = "right";
         #endregion
 
         #region Fields/Properties
@@ -146,8 +151,6 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Configs.ServerConfig, config set by the client.
         /// </summary>
         private static Configs.ClientConfig ClientConfig { get; set; } = new Configs.ClientConfig();
-
-        private static CurvedStickAsset _curvedStickAsset = null;
 
         /// <summary>
         /// ChatManager, cached instance of the ChatManager of the game.
@@ -186,20 +189,9 @@ namespace oomtm450PuckMod_CurvedStick {
         private static readonly List<GameObject> _createdGameObjects = new List<GameObject>();
 
         /// <summary>
-        /// Dictionary of Mesh and Mesh, skinned copies (value) of the goalie stick meshes of the game (key) that are shared by all the curved goalie sticks.
+        /// CoroutineHost, component of the mod that runs its coroutines, null if not created yet.
         /// </summary>
-        private static readonly Dictionary<Mesh, Mesh> _sharedMeshes = new Dictionary<Mesh, Mesh>();
-
-        /// <summary>
-        /// Dictionary of Mesh, int and Mesh, copies (value) of the meshes of the assets of the mod (key Mesh) with the blade made longer
-        /// (key int, in percent), that are shared by all the curved skater sticks that have that blade length.
-        /// </summary>
-        private static readonly Dictionary<KeyValuePair<Mesh, int>, Mesh> _sharedBladeLengthMeshes = new Dictionary<KeyValuePair<Mesh, int>, Mesh>();
-
-        /// <summary>
-        /// Dictionary of Mesh and StickSkin, skinning data of the curved stick meshes (skater and goalie), used to skin the blade tapes.
-        /// </summary>
-        private static readonly Dictionary<Mesh, StickSkin> _stickSkins = new Dictionary<Mesh, StickSkin>();
+        private static CoroutineHost _coroutineHost = null;
 
         /// <summary>
         /// Dictionary of Mesh, Mesh and list of MeshFilter and SkinnedMeshRenderer, blade tape meshes wound by the game (key Mesh) that are being
@@ -934,64 +926,28 @@ namespace oomtm450PuckMod_CurvedStick {
                 if (!player)
                     return;
 
-                if (_curvedStickAsset == null) {
-                    _curvedStickAsset = new GameObject(Constants.MOD_NAME + "CurvedStickAsset").AddComponent<CurvedStickAsset>();
-                    _curvedStickAsset.LoadAssets();
-                }
-
-                if (_curvedStickAsset.Meshes.Count == 0 || _curvedStickAsset.Errors.Count != 0) {
-                    if (_curvedStickAsset.Meshes.Count == 0)
-                        Logging.LogError("No mesh found in the assets.");
-                    foreach (string error in _curvedStickAsset.Errors)
-                        Logging.LogError(error);
-
-                    return;
-                }
-
                 // Find parent stickMesh object.
                 GameObject stickMesh = GetStickMeshGameObject(player, out bool isGoalieStick);
                 if (!stickMesh)
                     return;
 
-                // The stick keeps the center of mass and the inertia it has with the colliders of the game. (server-side)
-                StickMassProperties massProperties = ServerFunc.IsDedicatedServer() ? GetStickMassProperties(stickMesh) : null;
+                string handednessStr = handedness == PlayerHandedness.Right ? RIGHT : LEFT;
 
-                string handednessStr;
-                if (handedness == PlayerHandedness.Right)
-                    handednessStr = CurvedStickAsset.RIGHT;
-                else
-                    handednessStr = CurvedStickAsset.LEFT;
+                // A goalie stick has its own curve, with no tip curve and a lower limit.
+                Configs.ClientConfig stickCurve = isGoalieStick ? curve.GetGoalieCurve() : curve;
 
-                if (isGoalieStick) {
-                    SetCurvedGoalieStick(player, stickMesh, curve, handednessStr);
-                    if (massProperties)
-                        massProperties.Apply();
+                if (!ServerFunc.IsDedicatedServer()) {
+                    SetCurvedStickClient(player, stickMesh, stickCurve, handednessStr, isGoalieStick);
                     return;
                 }
 
-                if (!ServerFunc.IsDedicatedServer()) {
-                    SkinnedMeshRenderer prefabSkinnedMeshRendererStick = _curvedStickAsset.Meshes[CurvedStickAsset.STICK].transform.GetComponentInChildren<SkinnedMeshRenderer>();
-                    SetCurvedStickMagicClient(stickMesh, prefabSkinnedMeshRendererStick, curve, handednessStr);
-                }
-                else {
-                    Transform curvedBladeTransform = _curvedStickAsset.Meshes[CurvedStickAsset.BLADE].transform;
-                    SkinnedMeshRenderer prefabSkinnedMeshRendererBlade = curvedBladeTransform.GetComponentInChildren<SkinnedMeshRenderer>();
+                // The stick keeps the center of mass and the inertia it has with the colliders of the game. (server-side)
+                StickMassProperties massProperties = GetStickMassProperties(stickMesh);
 
-                    // Set blade colliders for puck and stick.
-                    List<GameObject> bladeGameObjects = GetBladeColliderGameObjects(stickMesh);
-                    if (bladeGameObjects.Count == 0) {
-                        LogErrorOnce("No blade collider found in the stick, the curve can't be applied to the collisions.");
-                        return;
-                    }
+                SetCurvedStickServer(player, stickMesh, stickCurve, handednessStr, isGoalieStick);
 
-                    foreach (GameObject bladeGameObject in bladeGameObjects) {
-                        SetCurvedStickMagicServer(bladeGameObject, prefabSkinnedMeshRendererBlade, curve, handednessStr);
-                        ChangeLayerOfAllChild(bladeGameObject.transform, bladeGameObject.layer);
-                    }
-
-                    if (massProperties)
-                        massProperties.Apply();
-                }
+                if (massProperties)
+                    massProperties.Apply();
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(SetCurvedStick)}.\n{ex}");
@@ -1003,8 +959,8 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Function that finds the stick mesh GameObject (parent of the meshes and colliders) of the stick of a player.
         /// </summary>
         /// <param name="player">Player, player to find the stick mesh for.</param>
-        /// <param name="isGoalieStick">Bool, true if the stick is a goalie stick. The curved assets of the mod are made for the attacker stick,
-        /// so a goalie stick is curved another way (see SetCurvedGoalieStick).</param>
+        /// <param name="isGoalieStick">Bool, true if the stick is a goalie stick. The rig of the mod is made for the attacker stick,
+        /// so a goalie stick is rigged from the shape of its blade (see BladeRig).</param>
         /// <returns>GameObject, stick mesh GameObject or null if the player has no stick.</returns>
         private static GameObject GetStickMeshGameObject(Player player, out bool isGoalieStick) {
             isGoalieStick = false;
@@ -1292,131 +1248,6 @@ namespace oomtm450PuckMod_CurvedStick {
             }
         }
 
-        private static void ChangeLayerOfAllChild(Transform transform, int layer) {
-            try {
-                for (int i = 0; i < transform.childCount; i++)
-                    ChangeLayerOfAllChild(transform.GetChild(i), layer);
-
-                transform.gameObject.layer = layer;
-            }
-            catch (Exception ex) {
-                Logging.LogError($"Error in {nameof(ChangeLayerOfAllChild)}.\n{ex}");
-            }
-        }
-
-        private static void SetCurvedStickMagicClient(GameObject stickMesh, SkinnedMeshRenderer prefabSkinnedMeshRenderer, Configs.ClientConfig curve,
-            string handedness) {
-            try {
-                GameObject stickGameObject = GetStickGameObject(stickMesh);
-                if (!stickGameObject) {
-                    LogErrorOnce("Stick mesh renderer not found in the stick, the curve can't be shown.");
-                    return;
-                }
-
-                // The renderer of the game is kept (but not rendered) : the game still uses it to set the skin of the stick,
-                // to wind the tapes around its mesh, and to destroy its material when the stick is destroyed.
-                // The curved stick is rendered by a child of it.
-                MeshRenderer originalMeshRenderer = stickGameObject.GetComponent<MeshRenderer>();
-                if (!originalMeshRenderer) {
-                    LogErrorOnce("Stick mesh renderer not found in the stick, the curve can't be shown.");
-                    return;
-                }
-
-                SkinnedMeshRenderer skinnedMeshRenderer = GetCurvedStickRenderer(stickGameObject);
-                if (!skinnedMeshRenderer) {
-                    GameObject curvedStickGameObject = new GameObject(CURVED_STICK_NAME) {
-                        layer = stickGameObject.layer,
-                    };
-                    curvedStickGameObject.transform.SetParent(stickGameObject.transform, false);
-                    AddCreatedGameObject(curvedStickGameObject);
-
-                    skinnedMeshRenderer = curvedStickGameObject.AddComponent<SkinnedMeshRenderer>();
-                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer, curve.BladeLength);
-                    skinnedMeshRenderer.shadowCastingMode = originalMeshRenderer.shadowCastingMode;
-                    skinnedMeshRenderer.receiveShadows = originalMeshRenderer.receiveShadows;
-                    skinnedMeshRenderer.lightProbeUsage = originalMeshRenderer.lightProbeUsage;
-                    skinnedMeshRenderer.reflectionProbeUsage = originalMeshRenderer.reflectionProbeUsage;
-                    skinnedMeshRenderer.renderingLayerMask = originalMeshRenderer.renderingLayerMask;
-
-                    // --- 1. Get the bone mapping ---
-                    // Create a dictionary of the target skeleton's bones for efficient lookup
-                    var boneMap = new Dictionary<string, Transform>();
-                    var boneInfo = new Dictionary<string, BoneInfo>();
-                    foreach (var t in prefabSkinnedMeshRenderer.rootBone.GetComponentsInChildren<Transform>()) {
-                        boneMap[t.name] = t;
-                        boneInfo[t.name] = new BoneInfo {
-                            name = t.name,
-                            localPosition = t.localPosition,
-                            localRotation = t.localRotation,
-                            localScale = t.localScale,
-                        };
-                    }
-
-                    // Create the new bones array for the SkinnedMeshRenderer
-                    Transform[] newBones = new Transform[prefabSkinnedMeshRenderer.bones.Length];
-                    for (int i = 0; i < prefabSkinnedMeshRenderer.bones.Length; i++) {
-                        string boneName = prefabSkinnedMeshRenderer.bones[i].name;
-                        boneInfo[boneName].parentIndex = i;
-                        if (boneMap.TryGetValue(boneName, out Transform mappedBone)) {
-                            newBones[i] = UnityEngine.Object.Instantiate(mappedBone, mappedBone.position, mappedBone.rotation);
-                        }
-                        else {
-                            Logging.LogError($"Could not find bone '{boneName}' in the target skeleton.");
-                            foreach (Transform newBone in newBones) {
-                                if (newBone)
-                                    UnityEngine.Object.Destroy(newBone.gameObject);
-                            }
-                            UnityEngine.Object.Destroy(curvedStickGameObject);
-                            return;
-                        }
-                    }
-
-                    // Store the parent index for each bone
-                    for (int i = 0; i < prefabSkinnedMeshRenderer.bones.Length; i++) {
-                        Transform parent = prefabSkinnedMeshRenderer.bones[i].parent;
-                        if (parent != null && boneMap.ContainsKey(parent.name))
-                            newBones[i].SetParent(newBones.First(x => x.name.StartsWith(parent.name)), false);
-                        else
-                            newBones[i].SetParent(curvedStickGameObject.transform, false);
-
-                        newBones[i].localPosition = boneInfo.Values.First(x => x.parentIndex == i).localPosition;
-                        newBones[i].localRotation = boneInfo.Values.First(x => x.parentIndex == i).localRotation;
-                        newBones[i].localScale = boneInfo.Values.First(x => x.parentIndex == i).localScale;
-                    }
-
-                    boneMap.Clear();
-                    boneInfo.Clear();
-
-                    skinnedMeshRenderer.bones = newBones;
-                    skinnedMeshRenderer.rootBone = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Base"));
-
-                    skinnedMeshRenderer.rootBone.SetParent(curvedStickGameObject.transform, false);
-                    SetBonesOnBindPoses(skinnedMeshRenderer);
-                }
-
-                skinnedMeshRenderer.sharedMaterials = originalMeshRenderer.sharedMaterials;
-                SetGameRendererHidden(originalMeshRenderer, true);
-
-                // The player can have changed the length of the blade since the stick was curved.
-                SetBladeLength(skinnedMeshRenderer, prefabSkinnedMeshRenderer, curve.BladeLength);
-
-                // Set stick mesh values.
-                SetTransformRotationForCurve(skinnedMeshRenderer, handedness, curve);
-
-                // Set blade tape mesh.
-                MeshFilter tapeMeshFilter = GetBladeTapeMeshFilter(stickMesh);
-                if (!tapeMeshFilter) {
-                    LogErrorOnce("Blade tape mesh not found in the stick, the blade tape can't be adjusted for the curve.");
-                    return;
-                }
-
-                SetCurvedTapeClient(tapeMeshFilter, skinnedMeshRenderer);
-            }
-            catch (Exception ex) {
-                Logging.LogError($"Error in {nameof(SetCurvedStickMagicClient)}.\n{ex}");
-            }
-        }
-
         /// <summary>
         /// Method that replaces the blade tape of the game by a skinned copy of it that uses the bones of the curved stick,
         /// so the tape follows the curve of the blade. (client-side)
@@ -1475,7 +1306,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
         /// <summary>
         /// Function that returns a copy of a blade tape mesh wound by the game that is skinned on the bones of the curved stick.
-        /// Every vertex of the tape gets the bone weights of the closest point of the surface of the stick, so the tape stays on the blade.
+        /// Every vertex of the tape gets the bone weights the rig of the stick gives to where it is, so the tape stays on the blade.
         /// The game shares its tape meshes between the sticks, so the copies are shared the same way.
         /// </summary>
         /// <param name="tapeMesh">Mesh, blade tape mesh wound by the game.</param>
@@ -1505,34 +1336,49 @@ namespace oomtm450PuckMod_CurvedStick {
 
             Transform[] bones = stickSkinnedMeshRenderer.bones;
             int rootBoneIndex = Array.IndexOf(bones, stickSkinnedMeshRenderer.rootBone);
-            if (!_curvedStickAsset || !stickMesh || rootBoneIndex < 0 || !tapeMesh.isReadable) {
-                LogErrorOnce("The blade tape can't be read or the curved stick has no root bone, the blade tape can't follow the curve.");
+            BladeRig rig = stickMesh ? GetSkinnedMeshRig(stickMesh) : null;
+            if (rig == null || rootBoneIndex < 0 || !tapeMesh.isReadable) {
+                LogErrorOnce("The blade tape can't be read or the curved stick has no rig, the blade tape can't follow the curve.");
                 return null;
             }
 
-            StickSkin stickSkin = GetStickSkin(stickMesh);
+            Matrix4x4[] stickBindposes = stickMesh.bindposes;
             Vector3[] tapeVertices = tapeMesh.vertices;
-            if (stickSkin == null || stickSkin.Bindposes.Length != bones.Length || tapeVertices.Length == 0) {
-                LogErrorOnce("The curved stick mesh has no usable bone weights, the blade tape can't follow the curve.");
+            if (stickBindposes.Length != bones.Length || tapeVertices.Length == 0) {
+                LogErrorOnce("The curved stick mesh doesn't have the bones of its rig, the blade tape can't follow the curve.");
                 return null;
             }
 
             // The root bone is never rotated by the curve, so it gives where the mesh of the stick is, whatever the curve currently is.
-            Matrix4x4 stickMeshToWorld = bones[rootBoneIndex].localToWorldMatrix * stickSkin.Bindposes[rootBoneIndex];
+            Matrix4x4 stickMeshToWorld = bones[rootBoneIndex].localToWorldMatrix * stickBindposes[rootBoneIndex];
             Matrix4x4 tapeToStickMesh = stickMeshToWorld.inverse * tapeMeshFilter.transform.localToWorldMatrix;
 
             // The tape was wound around the blade of the game : it is stretched like the blade of the curved stick was.
-            LengthenBladeTape(tapeVertices, tapeToStickMesh, stickMesh);
+            LengthenBladeTape(tapeVertices, tapeToStickMesh, rig.Lengthening);
 
             // The copy is made over a few frames, to not freeze the game when a new tape is seen. The tape of the game is shown until it is ready.
             _pendingTapeMeshes[key] = new List<KeyValuePair<MeshFilter, SkinnedMeshRenderer>> {
                 new KeyValuePair<MeshFilter, SkinnedMeshRenderer>(tapeMeshFilter, stickSkinnedMeshRenderer),
             };
-            _curvedStickAsset.StartCoroutine(CreateCurvedTapeMesh(tapeMesh, tapeVertices, tapeToStickMesh, stickSkin, rootBoneIndex, GetGoalieSkinnedMeshRig(stickMesh)));
+            GetCoroutineHost().StartCoroutine(CreateCurvedTapeMesh(tapeMesh, stickMesh, tapeVertices, tapeToStickMesh, stickBindposes, rig));
 
-            // A copy that is quick to make (the one of a goalie stick is) is already done : the coroutine ran to its end when it was started.
+            // A copy that is quick to make is already done : the coroutine ran to its end when it was started.
             // Returning null here would put back the tape of the game on the stick, right after the copy was given to it.
             return _curvedTapeMeshes.TryGetValue(key, out curvedTapeMesh) && curvedTapeMesh ? curvedTapeMesh : null;
+        }
+
+        /// <summary>
+        /// Function that returns the component of the mod that runs its coroutines, created the first time. (client-side)
+        /// </summary>
+        /// <returns>CoroutineHost, component that runs the coroutines of the mod.</returns>
+        private static CoroutineHost GetCoroutineHost() {
+            if (!_coroutineHost) {
+                GameObject coroutineHostGameObject = new GameObject(Constants.MOD_NAME + nameof(CoroutineHost));
+                UnityEngine.Object.DontDestroyOnLoad(coroutineHostGameObject);
+                _coroutineHost = coroutineHostGameObject.AddComponent<CoroutineHost>();
+            }
+
+            return _coroutineHost;
         }
 
         /// <summary>
@@ -1540,61 +1386,43 @@ namespace oomtm450PuckMod_CurvedStick {
         /// then gives it to the sticks that are waiting for it.
         /// </summary>
         /// <param name="tapeMesh">Mesh, blade tape mesh wound by the game.</param>
+        /// <param name="stickMesh">Mesh, mesh of the curved stick.</param>
         /// <param name="tapeVertices">Array of Vector3, vertices of the tape mesh.</param>
         /// <param name="tapeToStickMesh">Matrix4x4, matrix from the space of the tape mesh to the space of the curved stick mesh.</param>
-        /// <param name="stickSkin">StickSkin, skinning data of the curved stick mesh.</param>
-        /// <param name="rootBoneIndex">Int, index of the root bone of the curved stick.</param>
-        /// <param name="goalieBladeRig">GoalieBladeRig, rig of the stick if it is a goalie stick, null if not.</param>
-        private static System.Collections.IEnumerator CreateCurvedTapeMesh(Mesh tapeMesh, Vector3[] tapeVertices, Matrix4x4 tapeToStickMesh, StickSkin stickSkin,
-            int rootBoneIndex, GoalieBladeRig goalieBladeRig) {
+        /// <param name="stickBindposes">Array of Matrix4x4, bind poses of the curved stick mesh.</param>
+        /// <param name="rig">BladeRig, rig of the stick.</param>
+        private static System.Collections.IEnumerator CreateCurvedTapeMesh(Mesh tapeMesh, Mesh stickMesh, Vector3[] tapeVertices, Matrix4x4 tapeToStickMesh,
+            Matrix4x4[] stickBindposes, BladeRig rig) {
             BoneWeight[] tapeBoneWeights = new BoneWeight[tapeVertices.Length];
-            int[] blendBones = new int[12];
-            float[] blendWeights = new float[12];
+            float[] weights = new float[rig.BoneCount];
             System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
             int nextVertex = 0;
             while (nextVertex >= 0 && nextVertex < tapeVertices.Length) {
-                nextVertex = SetTapeBoneWeights(tapeBoneWeights, tapeVertices, nextVertex, tapeToStickMesh, stickSkin, rootBoneIndex, goalieBladeRig, blendBones, blendWeights, stopwatch);
+                nextVertex = SetTapeBoneWeights(tapeBoneWeights, tapeVertices, nextVertex, tapeToStickMesh, rig, weights, stopwatch);
                 if (nextVertex >= 0 && nextVertex < tapeVertices.Length) {
                     yield return null;
                     stopwatch.Restart();
                 }
             }
 
-            FinishCurvedTapeMesh(tapeMesh, nextVertex >= 0 ? tapeBoneWeights : null, tapeVertices, tapeToStickMesh, stickSkin);
+            FinishCurvedTapeMesh(tapeMesh, stickMesh, nextVertex >= 0 ? tapeBoneWeights : null, tapeVertices, tapeToStickMesh, stickBindposes);
         }
 
         /// <summary>
         /// Function that sets the bone weights of the vertices of a tape mesh, until all are set or the time for this frame is used.
+        /// The rig of the stick gives the weights of any point of the stick, so the tape gets the same ones as the blade under it.
         /// </summary>
         /// <returns>Int, index of the next vertex to set, or -1 if there was an error.</returns>
-        private static int SetTapeBoneWeights(BoneWeight[] tapeBoneWeights, Vector3[] tapeVertices, int firstVertex, Matrix4x4 tapeToStickMesh, StickSkin stickSkin,
-            int rootBoneIndex, GoalieBladeRig goalieBladeRig, int[] blendBones, float[] blendWeights, System.Diagnostics.Stopwatch stopwatch) {
+        private static int SetTapeBoneWeights(BoneWeight[] tapeBoneWeights, Vector3[] tapeVertices, int firstVertex, Matrix4x4 tapeToStickMesh, BladeRig rig,
+            float[] weights, System.Diagnostics.Stopwatch stopwatch) {
             try {
-                float[] goalieWeights = goalieBladeRig != null ? new float[GOALIE_BONE_NAMES.Length] : null;
-
                 for (int i = firstVertex; i < tapeVertices.Length; i++) {
-                    if ((i & 31) == 0 && i != firstVertex && stopwatch.Elapsed.TotalMilliseconds >= MAX_TAPE_SKINNING_MILLISECONDS_PER_FRAME)
+                    if ((i & 255) == 0 && i != firstVertex && stopwatch.Elapsed.TotalMilliseconds >= MAX_TAPE_SKINNING_MILLISECONDS_PER_FRAME)
                         return i;
 
-                    // The rig of a goalie stick gives the weights of any point of the stick, so the tape gets the exact ones.
-                    if (goalieBladeRig != null) {
-                        goalieBladeRig.GetWeights(tapeToStickMesh.MultiplyPoint3x4(tapeVertices[i]), goalieWeights);
-                        tapeBoneWeights[i] = GetGoalieBoneWeight(goalieWeights);
-                        continue;
-                    }
-
-                    int closestTriangle = stickSkin.GetClosestTriangle(tapeToStickMesh.MultiplyPoint3x4(tapeVertices[i]), out float u, out float v, out float w);
-                    if (closestTriangle == -1) {
-                        tapeBoneWeights[i] = new BoneWeight { boneIndex0 = rootBoneIndex, weight0 = 1f };
-                        continue;
-                    }
-
-                    int blendCount = 0;
-                    AddBoneWeight(blendBones, blendWeights, ref blendCount, stickSkin.BoneWeights[stickSkin.Triangles[closestTriangle]], u);
-                    AddBoneWeight(blendBones, blendWeights, ref blendCount, stickSkin.BoneWeights[stickSkin.Triangles[closestTriangle + 1]], v);
-                    AddBoneWeight(blendBones, blendWeights, ref blendCount, stickSkin.BoneWeights[stickSkin.Triangles[closestTriangle + 2]], w);
-                    tapeBoneWeights[i] = GetBoneWeight(blendBones, blendWeights, blendCount, rootBoneIndex);
+                    rig.GetWeights(tapeToStickMesh.MultiplyPoint3x4(tapeVertices[i]), weights);
+                    tapeBoneWeights[i] = GetBoneWeight(weights);
                 }
 
                 return tapeVertices.Length;
@@ -1609,23 +1437,25 @@ namespace oomtm450PuckMod_CurvedStick {
         /// Method that creates the skinned copy of a blade tape mesh with its bone weights, and gives it to the sticks that are waiting for it.
         /// </summary>
         /// <param name="tapeMesh">Mesh, blade tape mesh wound by the game.</param>
+        /// <param name="stickMesh">Mesh, mesh of the curved stick.</param>
         /// <param name="tapeBoneWeights">Array of BoneWeight, bone weights of the vertices of the tape mesh, or null if they could not be set.</param>
         /// <param name="tapeVertices">Array of Vector3, vertices of the tape mesh, stretched like the blade of the curved stick.</param>
         /// <param name="tapeToStickMesh">Matrix4x4, matrix from the space of the tape mesh to the space of the curved stick mesh.</param>
-        /// <param name="stickSkin">StickSkin, skinning data of the curved stick mesh.</param>
-        private static void FinishCurvedTapeMesh(Mesh tapeMesh, BoneWeight[] tapeBoneWeights, Vector3[] tapeVertices, Matrix4x4 tapeToStickMesh, StickSkin stickSkin) {
+        /// <param name="stickBindposes">Array of Matrix4x4, bind poses of the curved stick mesh.</param>
+        private static void FinishCurvedTapeMesh(Mesh tapeMesh, Mesh stickMesh, BoneWeight[] tapeBoneWeights, Vector3[] tapeVertices, Matrix4x4 tapeToStickMesh,
+            Matrix4x4[] stickBindposes) {
             try {
-                KeyValuePair<Mesh, Mesh> key = new KeyValuePair<Mesh, Mesh>(tapeMesh, stickSkin.Mesh);
+                KeyValuePair<Mesh, Mesh> key = new KeyValuePair<Mesh, Mesh>(tapeMesh, stickMesh);
                 _pendingTapeMeshes.TryGetValue(key, out List<KeyValuePair<MeshFilter, SkinnedMeshRenderer>> waitingSticks);
                 _pendingTapeMeshes.Remove(key);
 
                 // Nothing to do if the game has destroyed the tape mesh in the meantime.
-                if (tapeBoneWeights == null || !tapeMesh || !stickSkin.Mesh)
+                if (tapeBoneWeights == null || !tapeMesh || !stickMesh)
                     return;
 
-                Matrix4x4[] tapeBindposes = new Matrix4x4[stickSkin.Bindposes.Length];
+                Matrix4x4[] tapeBindposes = new Matrix4x4[stickBindposes.Length];
                 for (int i = 0; i < tapeBindposes.Length; i++)
-                    tapeBindposes[i] = stickSkin.Bindposes[i] * tapeToStickMesh;
+                    tapeBindposes[i] = stickBindposes[i] * tapeToStickMesh;
 
                 Mesh curvedTapeMesh = UnityEngine.Object.Instantiate(tapeMesh);
                 curvedTapeMesh.name = CURVED_STICK_TAPE_MESH_NAME_PREFIX + new System.Random().Next(1000000);
@@ -1639,7 +1469,7 @@ namespace oomtm450PuckMod_CurvedStick {
 
                 foreach (KeyValuePair<MeshFilter, SkinnedMeshRenderer> waitingStick in waitingSticks) {
                     // The stick can have been destroyed, or can have another tape or another blade length now.
-                    if (waitingStick.Key && waitingStick.Value && waitingStick.Key.sharedMesh == tapeMesh && waitingStick.Value.sharedMesh == stickSkin.Mesh)
+                    if (waitingStick.Key && waitingStick.Value && waitingStick.Key.sharedMesh == tapeMesh && waitingStick.Value.sharedMesh == stickMesh)
                         SetCurvedTapeClient(waitingStick.Key, waitingStick.Value);
                 }
             }
@@ -1647,490 +1477,6 @@ namespace oomtm450PuckMod_CurvedStick {
                 Logging.LogError($"Error in {nameof(FinishCurvedTapeMesh)}.\n{ex}");
             }
         }
-
-        /// <summary>
-        /// Function that returns the skinning data of the curved stick mesh, read from the mesh only the first time.
-        /// </summary>
-        /// <param name="stickMesh">Mesh, mesh of the curved stick.</param>
-        /// <returns>StickSkin, skinning data of the mesh or null if the mesh has no usable bone weights.</returns>
-        private static StickSkin GetStickSkin(Mesh stickMesh) {
-            if (_stickSkins.TryGetValue(stickMesh, out StickSkin stickSkin))
-                return stickSkin;
-
-            // Remove the skinning data of the meshes that were destroyed.
-            foreach (Mesh destroyedMesh in _stickSkins.Keys.Where(x => !x).ToList())
-                _stickSkins.Remove(destroyedMesh);
-
-            Vector3[] vertices = stickMesh.vertices;
-            BoneWeight[] boneWeights = stickMesh.boneWeights;
-            int[] triangles = stickMesh.triangles;
-            if (boneWeights.Length != vertices.Length || triangles.Length < 3)
-                return null;
-
-            stickSkin = new StickSkin(stickMesh, vertices, boneWeights, triangles, stickMesh.bindposes);
-            _stickSkins[stickMesh] = stickSkin;
-            return stickSkin;
-        }
-
-        /// <summary>
-        /// Function that returns the copy of a mesh of the assets of the mod with its blade made longer.
-        /// The copy is shared by all the skater sticks curved by the mod that have that blade length.
-        /// </summary>
-        /// <param name="prefabSkinnedMeshRenderer">SkinnedMeshRenderer, renderer of the assets of the mod.</param>
-        /// <param name="bladeLength">Int, how much longer the blade is, in percent of its length.</param>
-        /// <returns>Mesh, copy of the mesh.</returns>
-        private static Mesh GetSharedMesh(SkinnedMeshRenderer prefabSkinnedMeshRenderer, int bladeLength) {
-            bladeLength = Math.Max(Configs.ClientConfig.BLADE_LENGTH_MIN, Math.Min(Configs.ClientConfig.BLADE_LENGTH_MAX, bladeLength));
-
-            KeyValuePair<Mesh, int> key = new KeyValuePair<Mesh, int>(prefabSkinnedMeshRenderer.sharedMesh, bladeLength);
-            if (!_sharedBladeLengthMeshes.TryGetValue(key, out Mesh sharedMesh) || !sharedMesh) {
-                sharedMesh = DuplicateMesh(key.Key);
-                LengthenBlade(sharedMesh, prefabSkinnedMeshRenderer, bladeLength);
-                _sharedBladeLengthMeshes[key] = sharedMesh;
-            }
-
-            return sharedMesh;
-        }
-
-        /// <summary>
-        /// Function that finds the closest point to a point on a triangle.
-        /// </summary>
-        /// <param name="p">Vector3, point to find the closest point for.</param>
-        /// <param name="a">Vector3, first corner of the triangle.</param>
-        /// <param name="b">Vector3, second corner of the triangle.</param>
-        /// <param name="c">Vector3, third corner of the triangle.</param>
-        /// <param name="u">Float, weight of the first corner in the closest point.</param>
-        /// <param name="v">Float, weight of the second corner in the closest point.</param>
-        /// <param name="w">Float, weight of the third corner in the closest point.</param>
-        /// <returns>Float, squared distance between the point and the closest point. Not a number if the triangle is degenerate.</returns>
-        internal static float GetClosestPointOnTriangle(Vector3 p, Vector3 a, Vector3 b, Vector3 c, out float u, out float v, out float w) {
-            Vector3 ab = b - a;
-            Vector3 ac = c - a;
-            Vector3 ap = p - a;
-            float d1 = Vector3.Dot(ab, ap);
-            float d2 = Vector3.Dot(ac, ap);
-            Vector3 bp = p - b;
-            float d3 = Vector3.Dot(ab, bp);
-            float d4 = Vector3.Dot(ac, bp);
-            Vector3 cp = p - c;
-            float d5 = Vector3.Dot(ab, cp);
-            float d6 = Vector3.Dot(ac, cp);
-            float va = d3 * d6 - d5 * d4;
-            float vb = d5 * d2 - d1 * d6;
-            float vc = d1 * d4 - d3 * d2;
-
-            if (d1 <= 0f && d2 <= 0f) { // Closest to the first corner.
-                u = 1f;
-                v = 0f;
-                w = 0f;
-            }
-            else if (d3 >= 0f && d4 <= d3) { // Closest to the second corner.
-                u = 0f;
-                v = 1f;
-                w = 0f;
-            }
-            else if (vc <= 0f && d1 >= 0f && d3 <= 0f) { // Closest to the edge between the first and second corners.
-                v = d1 / (d1 - d3);
-                u = 1f - v;
-                w = 0f;
-            }
-            else if (d6 >= 0f && d5 <= d6) { // Closest to the third corner.
-                u = 0f;
-                v = 0f;
-                w = 1f;
-            }
-            else if (vb <= 0f && d2 >= 0f && d6 <= 0f) { // Closest to the edge between the first and third corners.
-                w = d2 / (d2 - d6);
-                u = 1f - w;
-                v = 0f;
-            }
-            else if (va <= 0f && d4 - d3 >= 0f && d5 - d6 >= 0f) { // Closest to the edge between the second and third corners.
-                w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-                u = 0f;
-                v = 1f - w;
-            }
-            else { // Closest to the inside of the triangle.
-                float denominator = 1f / (va + vb + vc);
-                v = vb * denominator;
-                w = vc * denominator;
-                u = 1f - v - w;
-            }
-
-            return (p - (a * u + b * v + c * w)).sqrMagnitude;
-        }
-
-        /// <summary>
-        /// Method that adds the bones of a BoneWeight to a list of bones being blended.
-        /// </summary>
-        /// <param name="bones">Array of int, indexes of the bones being blended.</param>
-        /// <param name="weights">Array of float, weights of the bones being blended.</param>
-        /// <param name="count">Int, number of bones being blended.</param>
-        /// <param name="boneWeight">BoneWeight, bones to add.</param>
-        /// <param name="factor">Float, share of the BoneWeight in the blend.</param>
-        private static void AddBoneWeight(int[] bones, float[] weights, ref int count, BoneWeight boneWeight, float factor) {
-            AddBoneWeight(bones, weights, ref count, boneWeight.boneIndex0, boneWeight.weight0 * factor);
-            AddBoneWeight(bones, weights, ref count, boneWeight.boneIndex1, boneWeight.weight1 * factor);
-            AddBoneWeight(bones, weights, ref count, boneWeight.boneIndex2, boneWeight.weight2 * factor);
-            AddBoneWeight(bones, weights, ref count, boneWeight.boneIndex3, boneWeight.weight3 * factor);
-        }
-
-        private static void AddBoneWeight(int[] bones, float[] weights, ref int count, int bone, float weight) {
-            if (!(weight > 0f))
-                return;
-
-            for (int i = 0; i < count; i++) {
-                if (bones[i] == bone) {
-                    weights[i] += weight;
-                    return;
-                }
-            }
-
-            bones[count] = bone;
-            weights[count++] = weight;
-        }
-
-        /// <summary>
-        /// Function that makes a BoneWeight with the four heaviest bones of a list of bones being blended.
-        /// </summary>
-        /// <param name="bones">Array of int, indexes of the bones being blended.</param>
-        /// <param name="weights">Array of float, weights of the bones being blended.</param>
-        /// <param name="count">Int, number of bones being blended.</param>
-        /// <param name="defaultBone">Int, index of the bone to use if there is no bone being blended.</param>
-        /// <returns>BoneWeight, normalized weights of the four heaviest bones.</returns>
-        private static BoneWeight GetBoneWeight(int[] bones, float[] weights, int count, int defaultBone) {
-            // Put the four heaviest bones first.
-            int keptCount = Math.Min(count, 4);
-            float total = 0f;
-            for (int i = 0; i < keptCount; i++) {
-                int heaviest = i;
-                for (int j = i + 1; j < count; j++) {
-                    if (weights[j] > weights[heaviest])
-                        heaviest = j;
-                }
-
-                (bones[i], bones[heaviest]) = (bones[heaviest], bones[i]);
-                (weights[i], weights[heaviest]) = (weights[heaviest], weights[i]);
-                total += weights[i];
-            }
-
-            if (keptCount == 0 || !(total > 0f))
-                return new BoneWeight { boneIndex0 = defaultBone, weight0 = 1f };
-
-            BoneWeight boneWeight = new BoneWeight { boneIndex0 = bones[0], weight0 = weights[0] / total };
-            if (keptCount > 1) {
-                boneWeight.boneIndex1 = bones[1];
-                boneWeight.weight1 = weights[1] / total;
-            }
-            if (keptCount > 2) {
-                boneWeight.boneIndex2 = bones[2];
-                boneWeight.weight2 = weights[2] / total;
-            }
-            if (keptCount > 3) {
-                boneWeight.boneIndex3 = bones[3];
-                boneWeight.weight3 = weights[3] / total;
-            }
-
-            return boneWeight;
-        }
-
-        private static void SetCurvedStickMagicServer(GameObject gameObject, SkinnedMeshRenderer prefabSkinnedMeshRenderer, Configs.ClientConfig curve,
-            string handedness) {
-            try {
-                SkinnedMeshRenderer skinnedMeshRenderer = null;
-                bool replaceOldStick = false;
-                try {
-                    skinnedMeshRenderer = gameObject.GetComponent<SkinnedMeshRenderer>();
-                    if (skinnedMeshRenderer == null)
-                        replaceOldStick = true;
-                }
-                catch {
-                    replaceOldStick = true;
-                }
-
-                MeshCollider meshCollider = gameObject.GetComponent<MeshCollider>();
-
-                if (replaceOldStick) {
-                    meshCollider.convex = true;
-
-                    skinnedMeshRenderer = gameObject.AddComponent<SkinnedMeshRenderer>();
-                    if (skinnedMeshRenderer.sharedMesh != null)
-                        UnityEngine.GameObject.Destroy(skinnedMeshRenderer.sharedMesh);
-                    skinnedMeshRenderer.sharedMesh = GetSharedMesh(prefabSkinnedMeshRenderer, curve.BladeLength);
-                    skinnedMeshRenderer.updateWhenOffscreen = true;
-
-                    // Create a dictionary of the target skeleton's bones for efficient lookup
-                    Dictionary<string, Transform> boneMap = new Dictionary<string, Transform>();
-                    Dictionary<string, BoneInfo> boneInfo = new Dictionary<string, BoneInfo>();
-
-                    foreach (var t in prefabSkinnedMeshRenderer.rootBone.GetComponentsInChildren<Transform>()) {
-                        boneMap[t.name] = t;
-                        boneInfo[t.name] = new BoneInfo {
-                            name = t.name,
-                            localPosition = t.localPosition,
-                            localRotation = t.localRotation,
-                            localScale = t.localScale,
-                        };
-                    }
-
-                    // Create the new bones array for the SkinnedMeshRenderer
-                    Transform[] newBones = new Transform[prefabSkinnedMeshRenderer.bones.Length];
-                    for (int i = 0; i < prefabSkinnedMeshRenderer.bones.Length; i++) {
-                        string boneName = prefabSkinnedMeshRenderer.bones[i].name;
-                        boneInfo[boneName].parentIndex = i;
-                        if (boneMap.TryGetValue(boneName, out Transform mappedBone))
-                            newBones[i] = UnityEngine.Object.Instantiate(mappedBone, mappedBone.position, mappedBone.rotation);
-                        else {
-                            Logging.LogError($"Could not find bone '{boneName}' in the target skeleton.");
-                            return;
-                        }
-                    }
-
-                    // Store the parent index for each bone
-                    for (int i = 0; i < prefabSkinnedMeshRenderer.bones.Length; i++) {
-                        Transform parent = prefabSkinnedMeshRenderer.bones[i].parent;
-                        if (parent != null && boneMap.ContainsKey(parent.name))
-                            newBones[i].SetParent(newBones.First(x => x.name.StartsWith(parent.name)), false);
-                        else
-                            newBones[i].SetParent(gameObject.transform, false);
-
-                        newBones[i].localPosition = boneInfo.Values.First(x => x.parentIndex == i).localPosition;
-                        newBones[i].localRotation = boneInfo.Values.First(x => x.parentIndex == i).localRotation;
-                        newBones[i].localScale = boneInfo.Values.First(x => x.parentIndex == i).localScale;
-                    }
-
-                    skinnedMeshRenderer.bones = newBones;
-                    skinnedMeshRenderer.rootBone = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Base"));
-
-                    skinnedMeshRenderer.rootBone.SetParent(gameObject.transform, false);
-                    SetBonesOnBindPoses(skinnedMeshRenderer);
-
-                    // Remove old prefab gameObjects.
-                    Transform baseClone = gameObject.transform.GetChild(0);
-                    UnityEngine.GameObject.Destroy(baseClone.GetChild(0).gameObject);
-                    Transform heelClone = baseClone.GetChild(2);
-                    UnityEngine.GameObject.Destroy(heelClone.GetChild(0).gameObject);
-                    Transform middleClone = heelClone.GetChild(1);
-                    UnityEngine.GameObject.Destroy(middleClone.GetChild(0).gameObject);
-                    Transform toeClone = middleClone.GetChild(1);
-                    UnityEngine.GameObject.Destroy(toeClone.GetChild(0).gameObject);
-                    Transform tipClone = toeClone.GetChild(1);
-                    UnityEngine.GameObject.Destroy(tipClone.GetChild(0).gameObject);
-                }
-
-                // The player can have changed the length of the blade since the blade was curved.
-                SetBladeLength(skinnedMeshRenderer, prefabSkinnedMeshRenderer, curve.BladeLength);
-
-                // Set stick mesh values.
-                SetTransformRotationForCurve(skinnedMeshRenderer, handedness, curve);
-
-                // The blade is the same for every stick that has the same curve, handedness and blade length : its colliders are made once.
-                int bladeLength = Math.Max(Configs.ClientConfig.BLADE_LENGTH_MIN, Math.Min(Configs.ClientConfig.BLADE_LENGTH_MAX, curve.BladeLength));
-                string key = $"skater|{prefabSkinnedMeshRenderer.sharedMesh.GetHashCode()}|{handedness}|{curve.HeelCurve}|{curve.MiddleCurve}|{curve.ToeCurve}|{curve.TipCurve}|{bladeLength}|{GetBladeColliderTransformKey(gameObject.transform, null)}";
-                SetBladeColliderMeshes(gameObject, meshCollider, key, () => CreateCurvedBladeColliderMeshes(skinnedMeshRenderer));
-            }
-            catch (Exception ex) {
-                Logging.LogError($"Error in {nameof(SetCurvedStickMagicServer)}.\n{ex}");
-            }
-        }
-
-        /// <summary>
-        /// Function that makes the collision of a curved blade. (server-side)
-        /// The stick is a moving rigidbody, so each of its mesh colliders has to be convex : a single collider wraps the whole
-        /// curved blade like a stretched film and fills the hollow of the curve, the puck then hits the blade where there is nothing to see.
-        /// The blade is cut in slices along its length instead, with one convex collider per slice, so the collision follows the curve.
-        /// The colliders are all on the GameObject of the blade collider of the game, to keep its tag, layer and transform.
-        /// </summary>
-        /// <param name="skinnedMeshRenderer">SkinnedMeshRenderer, curved blade to bake the colliders from.</param>
-        /// <returns>List of Mesh, one mesh per slice from the heel to the tip. Not empty.</returns>
-        private static List<Mesh> CreateCurvedBladeColliderMeshes(SkinnedMeshRenderer skinnedMeshRenderer) {
-            Mesh bakedMesh = new Mesh();
-            List<Mesh> sliceMeshes;
-            try {
-                skinnedMeshRenderer.BakeMesh(bakedMesh);
-                sliceMeshes = SliceCurvedBladeMesh(skinnedMeshRenderer, bakedMesh);
-            }
-            catch (Exception ex) {
-                LogErrorOnce($"The curved blade can't be cut in slices, its collision will not follow the hollow of the curve.\n{ex}");
-                sliceMeshes = new List<Mesh>();
-            }
-
-            if (sliceMeshes.Count == 0) {
-                // Fallback on one collider for the whole blade.
-                bakedMesh.name = CURVED_STICK_COLLIDER_MESH_NAME_PREFIX + new System.Random().Next(1000000);
-                sliceMeshes.Add(bakedMesh);
-            }
-            else
-                UnityEngine.Object.Destroy(bakedMesh);
-
-            return sliceMeshes;
-        }
-
-        /// <summary>
-        /// Function that cuts the mesh of a curved blade in slices along the length of the blade. (server-side)
-        /// The slices are chosen on the blade before it is curved, where its length is a straight line.
-        /// </summary>
-        /// <param name="skinnedMeshRenderer">SkinnedMeshRenderer, curved blade.</param>
-        /// <param name="bakedMesh">Mesh, mesh baked from the curved blade.</param>
-        /// <returns>List of Mesh, one mesh per slice from the heel to the tip, empty if the blade can't be cut.</returns>
-        private static List<Mesh> SliceCurvedBladeMesh(SkinnedMeshRenderer skinnedMeshRenderer, Mesh bakedMesh) {
-            List<Mesh> sliceMeshes = new List<Mesh>();
-
-            Mesh straightMesh = skinnedMeshRenderer.sharedMesh;
-            Vector3[] straightVertices = straightMesh.vertices;
-            Vector3[] curvedVertices = bakedMesh.vertices;
-            int[] triangles = straightMesh.triangles;
-            if (straightVertices.Length == 0 || straightVertices.Length != curvedVertices.Length || triangles.Length < 3)
-                return sliceMeshes;
-
-            // Direction of the length of the straight blade, from the bones where they were when the mesh was skinned.
-            Vector3 lengthDirection = Vector3.zero;
-            Matrix4x4[] bindposes = straightMesh.bindposes;
-            Transform[] bones = skinnedMeshRenderer.bones;
-            int heelIndex = Array.FindIndex(bones, x => x && x.name.StartsWith("Heel"));
-            int tipIndex = Array.FindIndex(bones, x => x && x.name.StartsWith("Tip"));
-            if (heelIndex >= 0 && tipIndex >= 0 && heelIndex < bindposes.Length && tipIndex < bindposes.Length) {
-                lengthDirection = bindposes[tipIndex].inverse.MultiplyPoint3x4(Vector3.zero)
-                    - bindposes[heelIndex].inverse.MultiplyPoint3x4(Vector3.zero);
-            }
-
-            if (lengthDirection.sqrMagnitude < 0.000001f) {
-                // Bones not found : the length of the blade is its longest side.
-                Vector3 size = straightMesh.bounds.size;
-                if (size.x >= size.y && size.x >= size.z)
-                    lengthDirection = Vector3.right;
-                else if (size.y >= size.z)
-                    lengthDirection = Vector3.up;
-                else
-                    lengthDirection = Vector3.forward;
-            }
-            lengthDirection.Normalize();
-
-            float min = float.MaxValue, max = float.MinValue;
-            foreach (Vector3 vertex in straightVertices) {
-                float position = Vector3.Dot(vertex, lengthDirection);
-                min = Math.Min(min, position);
-                max = Math.Max(max, position);
-            }
-
-            float length = max - min;
-            if (length <= 0f)
-                return sliceMeshes;
-
-            // Each triangle goes in the slice its center is in. A triangle brings its three corners with it,
-            // so the slices overlap a little and leave no gap between them.
-            List<int>[] slicesTriangles = new List<int>[CURVED_STICK_COLLIDER_SLICE_COUNT];
-            for (int i = 0; i < slicesTriangles.Length; i++)
-                slicesTriangles[i] = new List<int>();
-
-            for (int i = 0; i + 2 < triangles.Length; i += 3) {
-                Vector3 center = (straightVertices[triangles[i]] + straightVertices[triangles[i + 1]] + straightVertices[triangles[i + 2]]) / 3f;
-                int slice = (int)((Vector3.Dot(center, lengthDirection) - min) / length * CURVED_STICK_COLLIDER_SLICE_COUNT);
-                slice = Math.Max(0, Math.Min(CURVED_STICK_COLLIDER_SLICE_COUNT - 1, slice));
-                slicesTriangles[slice].AddRange(new int[] { triangles[i], triangles[i + 1], triangles[i + 2] });
-            }
-
-            // A slice without enough triangles to have a volume is joined to the next one (the last one to the previous one).
-            List<List<int>> keptSlices = new List<List<int>>();
-            List<int> pendingTriangles = new List<int>();
-            foreach (List<int> sliceTriangles in slicesTriangles) {
-                pendingTriangles.AddRange(sliceTriangles);
-                if (pendingTriangles.Count >= CURVED_STICK_COLLIDER_SLICE_MIN_TRIANGLES * 3) {
-                    keptSlices.Add(pendingTriangles);
-                    pendingTriangles = new List<int>();
-                }
-            }
-
-            if (pendingTriangles.Count != 0) {
-                if (keptSlices.Count == 0)
-                    return sliceMeshes; // One slice for the whole blade : nothing to gain over the baked mesh.
-
-                keptSlices[keptSlices.Count - 1].AddRange(pendingTriangles);
-            }
-
-            foreach (List<int> sliceTriangles in keptSlices) {
-                Dictionary<int, int> newIndexes = new Dictionary<int, int>();
-                List<Vector3> sliceVertices = new List<Vector3>();
-                int[] newTriangles = new int[sliceTriangles.Count];
-                for (int i = 0; i < sliceTriangles.Count; i++) {
-                    if (!newIndexes.TryGetValue(sliceTriangles[i], out int newIndex)) {
-                        newIndex = sliceVertices.Count;
-                        newIndexes.Add(sliceTriangles[i], newIndex);
-                        sliceVertices.Add(curvedVertices[sliceTriangles[i]]);
-                    }
-
-                    newTriangles[i] = newIndex;
-                }
-
-                Mesh sliceMesh = new Mesh {
-                    name = CURVED_STICK_COLLIDER_MESH_NAME_PREFIX + new System.Random().Next(1000000),
-                };
-                sliceMesh.SetVertices(sliceVertices);
-                sliceMesh.triangles = newTriangles;
-                sliceMesh.RecalculateBounds();
-                sliceMeshes.Add(sliceMesh);
-            }
-
-            return sliceMeshes;
-        }
-
-        private static void SetTransformRotationForCurve(SkinnedMeshRenderer skinnedMeshRenderer, string handedness, Configs.ClientConfig curve) {
-            try {
-                Transform heelTransform = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Heel")).transform;
-                heelTransform.localRotation = new Quaternion(
-                    heelTransform.localRotation.x,
-                    handedness == CurvedStickAsset.RIGHT ? curve.HeelCurveF / -2f : curve.HeelCurveF / 2f,
-                    handedness == CurvedStickAsset.RIGHT ? curve.HeelCurveF : curve.HeelCurveF / -1,
-                    heelTransform.localRotation.w);
-
-                Transform middleTransform = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Middle")).transform;
-                middleTransform.localRotation = new Quaternion(
-                    middleTransform.localRotation.x,
-                    handedness == CurvedStickAsset.RIGHT ? curve.MiddleCurveF / -2f : curve.MiddleCurveF / 2f,
-                    handedness == CurvedStickAsset.RIGHT ? curve.MiddleCurveF : curve.MiddleCurveF / -1,
-                    middleTransform.localRotation.w);
-
-                Transform toeTransform = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Toe")).transform;
-                toeTransform.localRotation = new Quaternion(
-                    toeTransform.localRotation.x,
-                    handedness == CurvedStickAsset.RIGHT ? curve.ToeCurveF / -2f : curve.ToeCurveF / 2f,
-                    handedness == CurvedStickAsset.RIGHT ? curve.ToeCurveF : curve.ToeCurveF / -1,
-                    toeTransform.localRotation.w);
-
-                Transform tipTransform = skinnedMeshRenderer.bones.First(x => x.name.StartsWith("Tip")).transform;
-                float tipYValue = handedness == CurvedStickAsset.RIGHT ? curve.TipCurveF / -2f : curve.TipCurveF / 2f;
-                if (tipYValue > 0.5f)
-                    tipYValue = 0.5f;
-                tipTransform.localRotation = new Quaternion(
-                    tipTransform.localRotation.x,
-                    tipYValue,
-                    handedness == CurvedStickAsset.RIGHT ? curve.TipCurveF : curve.TipCurveF / -1,
-                    tipTransform.localRotation.w);
-            }
-            catch (Exception ex) {
-                Logging.LogError($"Error in {nameof(SetTransformRotationForCurve)}.\n{ex}");
-            }
-        }
-
-        private static Mesh DuplicateMesh(Mesh sourceMesh) {
-            Mesh targetMesh = new Mesh {
-                name = CURVED_STICK_MESH_NAME_PREFIX + new System.Random().Next(1000000),
-                vertices = sourceMesh.vertices,
-                normals = sourceMesh.normals,
-                tangents = sourceMesh.tangents,
-                triangles = sourceMesh.triangles,
-                uv = sourceMesh.uv,
-                colors = sourceMesh.colors,
-                subMeshCount = sourceMesh.subMeshCount,
-                bindposes = sourceMesh.bindposes,
-                boneWeights = sourceMesh.boneWeights,
-            };
-
-            for (int i = 0; i < targetMesh.subMeshCount; ++i)
-                targetMesh.SetSubMesh(i, sourceMesh.GetSubMesh(i));
-
-            return targetMesh;
-        }
-
         private static void SendNewCurvedStickValues() {
             if (ClientConfig.CheckCurveValues())
                 AddClientChatMessage($"The curve was lowered to {FormatCurveStickForChat(ClientConfig, false)} to stay within the NHL limit (3/4 inch deep).");
@@ -2483,31 +1829,16 @@ namespace oomtm450PuckMod_CurvedStick {
                         UnityEngine.Object.Destroy(curvedTapeMesh);
                 }
                 _curvedTapeMeshes.Clear();
-                foreach (Mesh sharedMesh in _sharedMeshes.Values) {
-                    if (sharedMesh)
-                        UnityEngine.Object.Destroy(sharedMesh);
-                }
-                _sharedMeshes.Clear();
-                foreach (Mesh sharedMesh in _sharedBladeLengthMeshes.Values) {
-                    if (sharedMesh)
-                        UnityEngine.Object.Destroy(sharedMesh);
-                }
-                _sharedBladeLengthMeshes.Clear();
-                _bladeLengthenings.Clear();
-                _stickSkins.Clear();
                 _pendingTapeMeshes.Clear();
-                ClearGoalieStickData();
+                ClearCurvedStickData();
                 ClearBladeColliderMeshes();
                 lock (_loggedErrors)
                     _loggedErrors.Clear();
 
-                try {
-                    if (_curvedStickAsset != null)
-                        _curvedStickAsset.DestroyGameObjects();
-                }
-                catch (Exception ex) {
-                    Logging.LogError($"Failed {nameof(_curvedStickAsset)}.{nameof(_curvedStickAsset.DestroyGameObjects)} in {nameof(OnDisable)}.\n{ex}");
-                }
+                // The copies of the blade tapes that were being made are left unfinished.
+                if (_coroutineHost)
+                    UnityEngine.Object.Destroy(_coroutineHost.gameObject);
+                _coroutineHost = null;
 
                 Logging.Log($"Disabling...", ServerConfig, true);
 
@@ -2531,146 +1862,8 @@ namespace oomtm450PuckMod_CurvedStick {
         }
 
         /// <summary>
-        /// Class containing the skinning data of the curved stick mesh, with its triangles sorted in a grid
-        /// to quickly find the closest one to a point.
+        /// Component of the mod that runs its coroutines. (client-side)
         /// </summary>
-        internal class StickSkin {
-            /// <summary>
-            /// Const float, size of the cells of the grid. The closest triangle is found right away for the points closer than that to the stick.
-            /// </summary>
-            private const float CELL_SIZE = 0.008f;
-
-            /// <summary>
-            /// Const int, maximum number of cells a triangle is added to. Bigger triangles are checked for every point instead.
-            /// </summary>
-            private const int MAX_CELLS_PER_TRIANGLE = 512;
-
-            private readonly Dictionary<long, List<int>> _grid = new Dictionary<long, List<int>>();
-            private readonly List<int> _bigTriangles = new List<int>();
-
-            internal Mesh Mesh { get; }
-            internal Vector3[] Vertices { get; }
-            internal BoneWeight[] BoneWeights { get; }
-            internal int[] Triangles { get; }
-            internal Matrix4x4[] Bindposes { get; }
-
-            internal StickSkin(Mesh mesh, Vector3[] vertices, BoneWeight[] boneWeights, int[] triangles, Matrix4x4[] bindposes) {
-                Mesh = mesh;
-                Vertices = vertices;
-                BoneWeights = boneWeights;
-                Triangles = triangles;
-                Bindposes = bindposes;
-
-                // Every triangle is added to all the cells that are at less than a cell of it,
-                // so the cell of a point contains all the triangles that are at less than a cell of that point.
-                for (int i = 0; i + 2 < triangles.Length; i += 3) {
-                    Vector3 a = vertices[triangles[i]];
-                    Vector3 b = vertices[triangles[i + 1]];
-                    Vector3 c = vertices[triangles[i + 2]];
-
-                    int minX = GetCell(Math.Min(a.x, Math.Min(b.x, c.x)) - CELL_SIZE), maxX = GetCell(Math.Max(a.x, Math.Max(b.x, c.x)) + CELL_SIZE);
-                    int minY = GetCell(Math.Min(a.y, Math.Min(b.y, c.y)) - CELL_SIZE), maxY = GetCell(Math.Max(a.y, Math.Max(b.y, c.y)) + CELL_SIZE);
-                    int minZ = GetCell(Math.Min(a.z, Math.Min(b.z, c.z)) - CELL_SIZE), maxZ = GetCell(Math.Max(a.z, Math.Max(b.z, c.z)) + CELL_SIZE);
-
-                    if ((long)(maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1) > MAX_CELLS_PER_TRIANGLE) {
-                        _bigTriangles.Add(i);
-                        continue;
-                    }
-
-                    for (int x = minX; x <= maxX; x++) {
-                        for (int y = minY; y <= maxY; y++) {
-                            for (int z = minZ; z <= maxZ; z++) {
-                                long key = GetKey(x, y, z);
-                                if (!_grid.TryGetValue(key, out List<int> cell)) {
-                                    cell = new List<int>();
-                                    _grid.Add(key, cell);
-                                }
-
-                                cell.Add(i);
-                            }
-                        }
-                    }
-                }
-            }
-
-            /// <summary>
-            /// Function that finds the closest triangle of the stick to a point.
-            /// </summary>
-            /// <param name="point">Vector3, point in the space of the mesh of the stick.</param>
-            /// <param name="u">Float, weight of the first corner of the triangle in the closest point.</param>
-            /// <param name="v">Float, weight of the second corner of the triangle in the closest point.</param>
-            /// <param name="w">Float, weight of the third corner of the triangle in the closest point.</param>
-            /// <returns>Int, index in Triangles of the first corner of the closest triangle, or -1 if there is none.</returns>
-            internal int GetClosestTriangle(Vector3 point, out float u, out float v, out float w) {
-                int closestTriangle = -1;
-                float closestSqrDistance = float.MaxValue;
-                u = v = w = 0f;
-
-                if (_grid.TryGetValue(GetKey(GetCell(point.x), GetCell(point.y), GetCell(point.z)), out List<int> cell)) {
-                    foreach (int triangle in cell)
-                        CheckTriangle(triangle, point, ref closestTriangle, ref closestSqrDistance, ref u, ref v, ref w);
-                }
-
-                foreach (int triangle in _bigTriangles)
-                    CheckTriangle(triangle, point, ref closestTriangle, ref closestSqrDistance, ref u, ref v, ref w);
-
-                // A triangle found at less than a cell is the closest one, because all the ones that close were checked.
-                if (closestSqrDistance <= CELL_SIZE * CELL_SIZE)
-                    return closestTriangle;
-
-                // The cells around the one of the point contain all the triangles that are at less than two cells of the point.
-                int cellX = GetCell(point.x), cellY = GetCell(point.y), cellZ = GetCell(point.z);
-                for (int x = cellX - 1; x <= cellX + 1; x++) {
-                    for (int y = cellY - 1; y <= cellY + 1; y++) {
-                        for (int z = cellZ - 1; z <= cellZ + 1; z++) {
-                            if ((x != cellX || y != cellY || z != cellZ) && _grid.TryGetValue(GetKey(x, y, z), out cell)) {
-                                foreach (int triangle in cell)
-                                    CheckTriangle(triangle, point, ref closestTriangle, ref closestSqrDistance, ref u, ref v, ref w);
-                            }
-                        }
-                    }
-                }
-
-                if (closestSqrDistance <= 4f * CELL_SIZE * CELL_SIZE)
-                    return closestTriangle;
-
-                // Point far from the stick : all the triangles are checked.
-                for (int triangle = 0; triangle + 2 < Triangles.Length; triangle += 3)
-                    CheckTriangle(triangle, point, ref closestTriangle, ref closestSqrDistance, ref u, ref v, ref w);
-
-                return closestTriangle;
-            }
-
-            private void CheckTriangle(int triangle, Vector3 point, ref int closestTriangle, ref float closestSqrDistance, ref float closestU, ref float closestV,
-                ref float closestW) {
-                float sqrDistance = GetClosestPointOnTriangle(point, Vertices[Triangles[triangle]], Vertices[Triangles[triangle + 1]], Vertices[Triangles[triangle + 2]],
-                    out float u, out float v, out float w);
-
-                // Never true for a degenerate triangle, because its distance is not a number.
-                if (sqrDistance < closestSqrDistance) {
-                    closestSqrDistance = sqrDistance;
-                    closestTriangle = triangle;
-                    closestU = u;
-                    closestV = v;
-                    closestW = w;
-                }
-            }
-
-            private static int GetCell(float position) {
-                return (int)Math.Floor(position / CELL_SIZE);
-            }
-
-            private static long GetKey(int x, int y, int z) {
-                return ((long)(x & 0x1FFFFF) << 42) | ((long)(y & 0x1FFFFF) << 21) | (long)(z & 0x1FFFFF);
-            }
-        }
-
-        private class BoneInfo {
-            public string name;
-            public int parentIndex;
-            public Vector3 localPosition;
-            public Quaternion localRotation;
-            public Vector3 localScale;
-        }
+        internal class CoroutineHost : MonoBehaviour { }
     }
 }
